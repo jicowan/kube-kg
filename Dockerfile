@@ -1,10 +1,13 @@
 # Build stage
-FROM golang:1.24.6-alpine AS builder
+FROM golang:1.25-alpine AS builder
+
+# Install git for GOPROXY=direct
+RUN apk add --no-cache git
 
 WORKDIR /app
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN GOPROXY=direct go mod download
 
 COPY . .
 

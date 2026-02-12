@@ -1,0 +1,162 @@
+package neptune
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// Connection represents a Neptune connection (placeholder for actual Gremlin connection).
+// In a real implementation, this would wrap the Gremlin driver connection.
+type Connection interface {
+	// Execute executes a Gremlin query
+	Execute(ctx context.Context, query string) (interface{}, error)
+	// Close closes the connection
+	Close() error
+	// IsHealthy checks if the connection is healthy
+	IsHealthy(ctx context.Context) bool
+}
+
+// ConnectionPool manages a pool of Neptune connections.
+type ConnectionPool struct {
+	connections chan Connection
+	factory     func() (Connection, error)
+	maxSize     int
+	timeout     time.Duration
+	mutex       sync.Mutex
+	closed      bool
+}
+
+// NewConnectionPool creates a new connection pool.
+func NewConnectionPool(endpoint string, port int, maxSize int, timeout time.Duration) (*ConnectionPool, error) {
+	if maxSize <= 0 {
+		return nil, fmt.Errorf("maxSize must be positive, got: %d", maxSize)
+	}
+
+	pool := &ConnectionPool{
+		connections: make(chan Connection, maxSize),
+		maxSize:     maxSize,
+		timeout:     timeout,
+		factory: func() (Connection, error) {
+			// TODO: Replace with actual Gremlin connection creation
+			// For now, return a mock connection
+			return newMockConnection(endpoint, port), nil
+		},
+	}
+
+	// Pre-populate pool with initial connections
+	for i := 0; i < maxSize/2; i++ {
+		conn, err := pool.factory()
+		if err != nil {
+			// Log error but continue - pool can grow on demand
+			continue
+		}
+		pool.connections <- conn
+	}
+
+	return pool, nil
+}
+
+// Get retrieves a connection from the pool or creates a new one.
+func (p *ConnectionPool) Get(ctx context.Context) (Connection, error) {
+	p.mutex.Lock()
+	if p.closed {
+		p.mutex.Unlock()
+		return nil, ErrConnectionClosed
+	}
+	p.mutex.Unlock()
+
+	// Try to get from pool with timeout
+	select {
+	case conn := <-p.connections:
+		// Check if connection is healthy
+		if conn.IsHealthy(ctx) {
+			return conn, nil
+		}
+		// Connection unhealthy, close it and create new one
+		conn.Close()
+		return p.factory()
+	case <-time.After(p.timeout):
+		// Pool empty and timeout reached, create new connection
+		return p.factory()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Put returns a connection to the pool.
+func (p *ConnectionPool) Put(conn Connection) {
+	p.mutex.Lock()
+	if p.closed {
+		p.mutex.Unlock()
+		conn.Close()
+		return
+	}
+	p.mutex.Unlock()
+
+	select {
+	case p.connections <- conn:
+		// Connection returned to pool
+	default:
+		// Pool full, close connection
+		conn.Close()
+	}
+}
+
+// Close closes all connections in the pool.
+func (p *ConnectionPool) Close() error {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+
+	if p.closed {
+		return nil
+	}
+
+	p.closed = true
+	close(p.connections)
+
+	// Close all connections in pool
+	for conn := range p.connections {
+		conn.Close()
+	}
+
+	return nil
+}
+
+// Size returns the current number of connections in the pool.
+func (p *ConnectionPool) Size() int {
+	return len(p.connections)
+}
+
+// mockConnection is a placeholder for actual Gremlin connection.
+type mockConnection struct {
+	endpoint string
+	port     int
+	closed   bool
+}
+
+func newMockConnection(endpoint string, port int) *mockConnection {
+	return &mockConnection{
+		endpoint: endpoint,
+		port:     port,
+		closed:   false,
+	}
+}
+
+func (m *mockConnection) Execute(ctx context.Context, query string) (interface{}, error) {
+	if m.closed {
+		return nil, ErrConnectionClosed
+	}
+	// TODO: Implement actual Gremlin query execution
+	return nil, nil
+}
+
+func (m *mockConnection) Close() error {
+	m.closed = true
+	return nil
+}
+
+func (m *mockConnection) IsHealthy(ctx context.Context) bool {
+	return !m.closed
+}

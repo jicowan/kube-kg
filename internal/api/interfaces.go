@@ -11,9 +11,9 @@ type KubeviewClient interface {
 	ListNamespaces(ctx context.Context) (*kubeview.NamespaceListResult, error)
 }
 
-// Neo4jClient is the interface for the Neo4j client.
-type Neo4jClient interface {
-	VerifyConnectivity(ctx context.Context) error
+// GraphClient is the interface for the graph database client.
+type GraphClient interface {
+	Ping(ctx context.Context) error
 }
 
 // Processor is the interface for the processor.

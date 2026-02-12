@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"kube-kg/internal/config"
-	"kube-kg/internal/graph"
 	"strings"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
@@ -49,6 +48,7 @@ func (c *Client) Close(ctx context.Context) error {
 }
 
 // Begin starts a new transaction.
+// Deprecated: Use BeginTx instead for the GraphClient interface.
 func (c *Client) Begin(ctx context.Context) (neo4j.ExplicitTransaction, error) {
 	session := c.driver.NewSession(ctx, neo4j.SessionConfig{})
 	tx, err := session.BeginTransaction(ctx)
@@ -56,41 +56,6 @@ func (c *Client) Begin(ctx context.Context) (neo4j.ExplicitTransaction, error) {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	return tx, nil
-}
-
-// MergeNode merges a node in the graph.
-func (c *Client) MergeNode(ctx context.Context, tx neo4j.ExplicitTransaction, node graph.Node) error {
-	query := `
-	MERGE (n:%s {uid: $uid})
-	SET n += $props
-	`
-	query = fmt.Sprintf(query, node.Label)
-
-	params := map[string]interface{}{
-		"uid":   node.ID,
-		"props": node.Properties,
-	}
-
-	_, err := tx.Run(ctx, query, params)
-	return err
-}
-
-// MergeRelationship merges a relationship in the graph.
-func (c *Client) MergeRelationship(ctx context.Context, tx neo4j.ExplicitTransaction, rel graph.Relationship) error {
-	query := `
-	MATCH (source {uid: $sourceId})
-	MATCH (target {uid: $targetId})
-	MERGE (source)-[:%s]->(target)
-	`
-	query = fmt.Sprintf(query, rel.Type)
-
-	params := map[string]interface{}{
-		"sourceId": rel.SourceID,
-		"targetId": rel.TargetID,
-	}
-
-	_, err := tx.Run(ctx, query, params)
-	return err
 }
 
 // DeleteNode deletes a node from the graph.

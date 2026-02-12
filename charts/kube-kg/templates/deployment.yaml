@@ -14,13 +14,24 @@ spec:
       labels:
         {{- include "kube-kg.selectorLabels" . | nindent 8 }}
     spec:
+      {{- if .Values.serviceAccount.create }}
+      serviceAccountName: {{ include "kube-kg.serviceAccountName" . }}
+      {{- end }}
       containers:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           env:
+            # Common configuration
             - name: KUBEVIEW_URL
               value: {{ include "kube-kg.fullname" . | printf "http://%s-kubeview:8000" | quote }}
+            
+            # Graph database type selection
+            - name: GRAPH_DB_TYPE
+              value: {{ .Values.graphDB.type | quote }}
+            
+            {{- if eq .Values.graphDB.type "neo4j" }}
+            # Neo4j configuration
             - name: NEO4J_URI
               value: {{ include "kube-kg.fullname" . | printf "neo4j://%s-neo4j:7687" | quote }}
             - name: NEO4J_AUTH
@@ -28,6 +39,77 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.neo4j.neo4j.name | printf "%s-auth" | quote }}
                   key: NEO4J_AUTH
+            {{- end }}
+            
+            {{- if eq .Values.graphDB.type "neptune" }}
+            # Neptune configuration
+            - name: NEPTUNE_ENDPOINT
+              value: {{ .Values.neptune.endpoint | quote }}
+            - name: NEPTUNE_PORT
+              value: {{ .Values.neptune.port | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.neptune.region | quote }}
+            - name: ENABLE_IAM_AUTH
+              value: {{ .Values.neptune.iam.enabled | quote }}
+            - name: MAX_CONNECTIONS
+              value: {{ .Values.neptune.maxConnections | quote }}
+            - name: RETRY_ATTEMPTS
+              value: {{ .Values.neptune.retryAttempts | quote }}
+            {{- if .Values.neptune.connectionTimeout }}
+            - name: CONNECTION_TIMEOUT
+              value: {{ .Values.neptune.connectionTimeout | quote }}
+            {{- end }}
+            {{- if .Values.neptune.queryTimeout }}
+            - name: QUERY_TIMEOUT
+              value: {{ .Values.neptune.queryTimeout | quote }}
+            {{- end }}
+            {{- if .Values.neptune.retryBackoff }}
+            - name: RETRY_BACKOFF
+              value: {{ .Values.neptune.retryBackoff | quote }}
+            {{- end }}
+            {{- end }}
+            
+            # CRD/CR configuration (optional)
+            {{- if .Values.crd.enabled }}
+            - name: CRD_ENABLED
+              value: "true"
+            - name: CRD_SYNC_MODE
+              value: {{ .Values.crd.syncMode | quote }}
+            {{- if .Values.crd.whitelist }}
+            - name: CRD_WHITELIST
+              value: {{ .Values.crd.whitelist | join "," | quote }}
+            {{- end }}
+            {{- if .Values.crd.blacklist }}
+            - name: CRD_BLACKLIST
+              value: {{ .Values.crd.blacklist | join "," | quote }}
+            {{- end }}
+            - name: CRD_BATCH_SIZE
+              value: {{ .Values.crd.batchSize | quote }}
+            - name: CRD_CONCURRENCY
+              value: {{ .Values.crd.concurrency | quote }}
+            {{- end }}
+            
+            # Relationship extraction configuration (optional)
+            {{- if .Values.relationships.autoDetect }}
+            - name: RELATIONSHIPS_AUTO_DETECT
+              value: "true"
+            {{- end }}
+            {{- if .Values.relationships.configFile }}
+            - name: RELATIONSHIPS_CONFIG_FILE
+              value: {{ .Values.relationships.configFile | quote }}
+            {{- end }}
+            
+            # Field description enrichment (optional)
+            {{- if .Values.fieldDescriptions.enabled }}
+            - name: FIELD_DESCRIPTIONS_ENABLED
+              value: "true"
+            - name: FIELD_DESCRIPTIONS_SOURCE
+              value: {{ .Values.fieldDescriptions.source | quote }}
+            - name: FIELD_DESCRIPTIONS_CACHE_TTL
+              value: {{ .Values.fieldDescriptions.cacheTTL | quote }}
+            - name: FIELD_DESCRIPTIONS_STORAGE_PATTERN
+              value: {{ .Values.fieldDescriptions.storagePattern | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -42,3 +124,11 @@ spec:
               port: http
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "kube-kg.fullname" . }}-resource-config

@@ -11,16 +11,16 @@ import (
 type Server struct {
 	router         *http.ServeMux
 	kubeviewClient KubeviewClient
-	neo4jClient    Neo4jClient
+	graphClient    GraphClient
 	processor      Processor
 }
 
 // NewServer creates a new HTTP server.
-func NewServer(kc KubeviewClient, nc Neo4jClient, p Processor) *Server {
+func NewServer(kc KubeviewClient, gc GraphClient, p Processor) *Server {
 	s := &Server{
 		router:         http.NewServeMux(),
 		kubeviewClient: kc,
-		neo4jClient:    nc,
+		graphClient:    gc,
 		processor:      p,
 	}
 	s.routes()
@@ -39,7 +39,7 @@ func (s *Server) routes() {
 func (s *Server) handleHealth() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, kubeviewHealth := s.kubeviewClient.ListNamespaces(r.Context())
-		neo4jHealth := s.neo4jClient.VerifyConnectivity(r.Context())
+		graphHealth := s.graphClient.Ping(r.Context())
 
 		status := http.StatusOK
 		response := make(map[string]string)
@@ -51,11 +51,11 @@ func (s *Server) handleHealth() http.HandlerFunc {
 			response["kubeview"] = "ok"
 		}
 
-		if neo4jHealth != nil {
+		if graphHealth != nil {
 			status = http.StatusServiceUnavailable
-			response["neo4j"] = "unavailable"
+			response["graph_db"] = "unavailable"
 		} else {
-			response["neo4j"] = "ok"
+			response["graph_db"] = "ok"
 		}
 
 		w.Header().Set("Content-Type", "application/json")

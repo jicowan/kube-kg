@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kube-kg.fullname" . }}-resource-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "kube-kg.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    # Resource configuration for kube-kg
+    # Specifies which Kubernetes resources to synchronize to Neptune
+    
+    # List of resource types to load
+    resources:
+    {{- if .Values.resourceConfig.resources }}
+      {{- range .Values.resourceConfig.resources }}
+      - kind: {{ . }}
+      {{- end }}
+    {{- else }}
+      # Default resources (when none specified)
+      # Core resources
+      - kind: pods
+      - kind: services
+      - kind: configmaps
+      - kind: secrets
+      - kind: persistentvolumeclaims
+      - kind: serviceaccounts
+      
+      # Apps resources
+      - kind: deployments
+      - kind: replicasets
+      - kind: statefulsets
+      - kind: daemonsets
+      
+      # Batch resources
+      - kind: jobs
+      - kind: cronjobs
+      
+      # Networking resources
+      - kind: ingresses
+      - kind: networkpolicies
+      
+      # RBAC resources
+      - kind: roles
+      - kind: rolebindings
+      - kind: clusterroles
+      - kind: clusterrolebindings
+      
+      # Cluster-scoped resources
+      - kind: nodes
+      - kind: persistentvolumes
+      - kind: namespaces
+      
+      # Storage resources
+      - kind: storageclasses
+    {{- end }}
+    
+    # Enable field description enrichment from OpenAPI schemas (optional)
+    enableFieldDescriptions: {{ .Values.resourceConfig.enableFieldDescriptions | default false }}
+    
+    # Schema cache TTL (default: 1h)
+    schemaCacheTTL: {{ .Values.resourceConfig.schemaCacheTTL | default "1h" }}

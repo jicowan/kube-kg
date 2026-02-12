@@ -8,27 +8,25 @@ import (
 
 	"kube-kg/internal/graph"
 	"kube-kg/internal/kubeview"
-	"kube-kg/internal/neo4j"
 
 	"go.opentelemetry.io/otel"
 )
 
-// Processor handles the synchronization of Kubernetes data to Neo4j.
-
+// Processor handles the synchronization of Kubernetes data to the graph database.
 type Processor struct {
 	kubeClient  *kubeview.Client
-	neo4jClient *neo4j.Client
+	graphClient graph.GraphClient
 }
 
 // NewProcessor creates a new Processor.
-func NewProcessor(kubeClient *kubeview.Client, neo4jClient *neo4j.Client) *Processor {
+func NewProcessor(kubeClient *kubeview.Client, graphClient graph.GraphClient) *Processor {
 	return &Processor{
 		kubeClient:  kubeClient,
-		neo4jClient: neo4jClient,
+		graphClient: graphClient,
 	}
 }
 
-// InitialSync performs an initial synchronization of the Kubernetes cluster state to Neo4j.
+// InitialSync performs an initial synchronization of the Kubernetes cluster state to the graph database.
 func (p *Processor) InitialSync(ctx context.Context) error {
 	ctx, span := otel.Tracer("kube-kg/internal/processor").Start(ctx, "InitialSync")
 	defer span.End()
@@ -54,46 +52,33 @@ func (p *Processor) InitialSync(ctx context.Context) error {
 			resources = append(resources, resourceSlice...)
 		}
 
-		tx, err := p.neo4jClient.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
-		}
-		defer func() {
-			if err := tx.Close(ctx); err != nil {
-				slog.Error("failed to close transaction", "err", err)
-			}
-		}()
+		// Convert resources to nodes and extract relationships
+		nodes := make([]*graph.Node, 0, len(resources))
+		var allRelationships []graph.Relationship
 
 		for _, resource := range resources {
 			span.AddEvent(fmt.Sprintf("processing resource: %s", resource.Metadata.Name))
 			node := graph.KubernetesResourceToNode(resource)
-			if err := p.neo4jClient.MergeNode(ctx, tx, node); err != nil {
-				if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
-					slog.Error("failed to rollback transaction", "err", rollbackErr)
-				}
-				return fmt.Errorf("failed to merge node: %w", err)
-			}
+			nodes = append(nodes, &node)
+
 			relationships := graph.ExtractRelationships(resource, resources)
-			for _, rel := range relationships {
-				if err := p.neo4jClient.MergeRelationship(ctx, tx, rel); err != nil {
-					if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
-						slog.Error("failed to rollback transaction", "err", rollbackErr)
-					}
-					return fmt.Errorf("failed to merge relationship: %w", err)
-				}
-			}
+			allRelationships = append(allRelationships, relationships...)
 		}
 
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("failed to commit transaction: %w", err)
+		// Use batch operations to handle Neptune's transaction size limits
+		// This automatically splits operations into batches of 40 vertices and 50 edges
+		if err := p.graphClient.BatchMergeNodesAndRelationships(ctx, nodes, allRelationships); err != nil {
+			return fmt.Errorf("failed to batch merge nodes and relationships for namespace %s: %w", namespace, err)
 		}
+
+		slog.Info("completed namespace sync", "namespace", namespace, "nodes", len(nodes), "relationships", len(allRelationships))
 	}
 
 	return nil
 }
 
 // StartEventProcessor starts a goroutine to process events from the KubeView SSE stream.
-func StartEventProcessor(ctx context.Context, eventChan <-chan kubeview.Event, neo4jClient *neo4j.Client) {
+func StartEventProcessor(ctx context.Context, eventChan <-chan kubeview.Event, graphClient graph.GraphClient) {
 	go func() {
 		for {
 			select {
@@ -101,31 +86,31 @@ func StartEventProcessor(ctx context.Context, eventChan <-chan kubeview.Event, n
 				slog.Info("stopping event processor")
 				return
 			case event := <-eventChan:
-				processEvent(ctx, event, neo4jClient)
+				processEvent(ctx, event, graphClient)
 			}
 		}
 	}()
 }
 
-func processEvent(ctx context.Context, event kubeview.Event, neo4jClient *neo4j.Client) {
+func processEvent(ctx context.Context, event kubeview.Event, graphClient graph.GraphClient) {
 	ctx, span := otel.Tracer("kube-kg/internal/processor").Start(ctx, "processEvent")
 	defer span.End()
 
 	switch event.Type {
 	case "add", "update":
-		handleAddOrUpdate(ctx, event, neo4jClient)
+		handleAddOrUpdate(ctx, event, graphClient)
 	case "delete":
-		handleDelete(ctx, event, neo4jClient)
+		handleDelete(ctx, event, graphClient)
 	default:
 		slog.Warn("unknown event type", "type", event.Type)
 	}
 }
 
-func handleAddOrUpdate(ctx context.Context, event kubeview.Event, neo4jClient *neo4j.Client) {
+func handleAddOrUpdate(ctx context.Context, event kubeview.Event, graphClient graph.GraphClient) {
 	node := graph.KubernetesResourceToNode(event.Object)
 	relationships := graph.ExtractRelationships(event.Object, nil) // In a real-time scenario, we might need to fetch related resources
 
-	tx, err := neo4jClient.Begin(ctx)
+	tx, err := graphClient.BeginTx(ctx)
 	if err != nil {
 		slog.Error("failed to begin transaction", "err", err)
 		return
@@ -136,7 +121,7 @@ func handleAddOrUpdate(ctx context.Context, event kubeview.Event, neo4jClient *n
 		}
 	}()
 
-	if err := neo4jClient.MergeNode(ctx, tx, node); err != nil {
+	if err := tx.MergeNode(ctx, &node); err != nil {
 		slog.Error("failed to merge node", "err", err)
 		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
 			slog.Error("failed to rollback transaction", "err", rollbackErr)
@@ -145,7 +130,7 @@ func handleAddOrUpdate(ctx context.Context, event kubeview.Event, neo4jClient *n
 	}
 
 	for _, rel := range relationships {
-		if err := neo4jClient.MergeRelationship(ctx, tx, rel); err != nil {
+		if err := tx.MergeRelationship(ctx, rel); err != nil {
 			slog.Error("failed to merge relationship", "err", err)
 			if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
 				slog.Error("failed to rollback transaction", "err", rollbackErr)
@@ -159,8 +144,8 @@ func handleAddOrUpdate(ctx context.Context, event kubeview.Event, neo4jClient *n
 	}
 }
 
-func handleDelete(ctx context.Context, event kubeview.Event, neo4jClient *neo4j.Client) {
-	if err := neo4jClient.DeleteNode(ctx, event.Object.Metadata.UID); err != nil {
+func handleDelete(ctx context.Context, event kubeview.Event, graphClient graph.GraphClient) {
+	if err := graphClient.DeleteNode(ctx, event.Object.Metadata.UID); err != nil {
 		slog.Error("failed to delete node", "err", err)
 	}
 }

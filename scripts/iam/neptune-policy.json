@@ -1,0 +1,25 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "NeptuneReadWrite",
+      "Effect": "Allow",
+      "Action": [
+        "neptune-db:ReadDataViaQuery",
+        "neptune-db:WriteDataViaQuery",
+        "neptune-db:DeleteDataViaQuery",
+        "neptune-db:connect"
+      ],
+      "Resource": "arn:aws:neptune-db:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster-${NEPTUNE_CLUSTER_ID}/*"
+    },
+    {
+      "Sid": "NeptuneDescribe",
+      "Effect": "Allow",
+      "Action": [
+        "neptune-db:GetQueryStatus",
+        "neptune-db:CancelQuery"
+      ],
+      "Resource": "arn:aws:neptune-db:${AWS_REGION}:${AWS_ACCOUNT_ID}:cluster-${NEPTUNE_CLUSTER_ID}/*"
+    }
+  ]
+}

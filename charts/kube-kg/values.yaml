@@ -81,6 +81,92 @@ tolerations: []
 
 affinity: {}
 
+# Graph database configuration
+# Set graphDB.type to "neo4j" or "neptune"
+graphDB:
+  type: neo4j  # Options: neo4j, neptune
+
+# Neptune configuration (used when graphDB.type is "neptune")
+neptune:
+  # Neptune cluster endpoint (without protocol or port)
+  # Example: my-neptune-cluster.cluster-xxxxx.us-west-2.neptune.amazonaws.com
+  endpoint: ""
+  
+  # Neptune port (default: 8182)
+  port: 8182
+  
+  # AWS region where Neptune cluster is deployed
+  region: ""
+  
+  # IAM authentication settings
+  iam:
+    # Enable IAM authentication (recommended for production)
+    enabled: true
+    
+    # IAM role ARN for IRSA (IAM Roles for Service Accounts)
+    # This role should have neptune-db:* permissions
+    # Example: arn:aws:iam::123456789012:role/kube-kg-neptune-access
+    roleArn: ""
+  
+  # Connection pool settings
+  maxConnections: 10
+  
+  # Connection timeout (optional, default: 30s)
+  # connectionTimeout: "30s"
+  
+  # Query timeout (optional, default: 60s)
+  # queryTimeout: "60s"
+  
+  # Retry settings
+  retryAttempts: 3
+  
+  # Retry backoff duration (optional, default: 1s)
+  # retryBackoff: "1s"
+
+# CRD/CR configuration (optional)
+crd:
+  # Enable CRD/CR support
+  enabled: false
+  
+  # Sync mode: "all", "whitelist", or "blacklist"
+  syncMode: "all"
+  
+  # Whitelist of CRDs to sync (only used when syncMode is "whitelist")
+  # Example: ["certificates.cert-manager.io", "issuers.cert-manager.io"]
+  whitelist: []
+  
+  # Blacklist of CRDs to exclude (only used when syncMode is "blacklist")
+  # Example: ["backups.velero.io"]
+  blacklist: []
+  
+  # Batch size for CR fetching
+  batchSize: 50
+  
+  # Concurrency for CR synchronization
+  concurrency: 5
+
+# Relationship extraction configuration (optional)
+relationships:
+  # Enable auto-detection of relationships from field patterns
+  autoDetect: true
+  
+  # Path to custom relationship extraction rules file
+  # configFile: "/config/cr-relationship-rules.yaml"
+
+# Field description enrichment (optional)
+fieldDescriptions:
+  # Enable field description enrichment
+  enabled: false
+  
+  # Source for field descriptions: "openapi" or "embedded"
+  source: "openapi"
+  
+  # Cache TTL for OpenAPI schemas
+  cacheTTL: "1h"
+  
+  # Storage pattern: "property" (store as vertex properties) or "metadata-vertex" (separate vertices)
+  storagePattern: "property"
+
 # Dependency configurations
 kubeview:
   enabled: true

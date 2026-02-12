@@ -1,0 +1,193 @@
+# Example values file for deploying kube-kg with AWS Neptune
+# Usage: helm install kube-kg ./charts/kube-kg -f charts/kube-kg/values-neptune.yaml
+
+# This file demonstrates:
+# 1. Basic Neptune configuration
+# 2. Resource filtering examples (see resourceConfig section below)
+# 3. Optional CRD/CR support
+# 4. Optional field description enrichment
+
+image: 
+  repository: 820537372947.dkr.ecr.us-west-2.amazonaws.com/kube-kg
+  tag: "2647c5f"  # Git SHA from latest build
+  pullPolicy: Always
+
+# Graph database configuration - use Neptune 
+graphDB:
+  type: neptune
+
+# Neptune configuration
+neptune:
+  # Neptune cluster endpoint (replace with your actual endpoint)
+  # Get this from: aws neptune describe-db-clusters --query 'DBClusters[0].Endpoint'
+  endpoint: "db-neptune-1.cluster-cg3zryuqmuqp.us-west-2.neptune.amazonaws.com"
+  
+  # Neptune port
+  port: 8182
+  
+  # AWS region where Neptune cluster is deployed
+  region: "us-west-2"
+  
+  # IAM authentication settings
+  iam:
+    # Enable IAM authentication (recommended for production)
+    enabled: true
+    
+    # IAM role ARN for IRSA (IAM Roles for Service Accounts)
+    # Replace with your actual IAM role ARN
+    # This role should have the following permissions:
+    # - neptune-db:ReadDataViaQuery
+    # - neptune-db:WriteDataViaQuery
+    # - neptune-db:DeleteDataViaQuery
+    # - neptune-db:connect
+    roleArn: "arn:aws:iam::820537372947:role/EKSNeptuneRole"
+  
+  # Connection pool settings
+  maxConnections: 10
+  
+  # Connection timeout (optional)
+  connectionTimeout: "30s"
+  
+  # Query timeout (optional)
+  queryTimeout: "60s"
+  
+  # Retry settings
+  retryAttempts: 3
+  
+  # Retry backoff duration (optional)
+  retryBackoff: "1s"
+
+# Optional: Enable CRD/CR support
+# Uncomment to enable custom resource synchronization
+# crd:
+#   enabled: true
+#   syncMode: "all"  # Options: all, whitelist, blacklist
+#   # whitelist: ["certificates.cert-manager.io", "issuers.cert-manager.io"]
+#   # blacklist: ["backups.velero.io"]
+#   batchSize: 50
+#   concurrency: 5
+
+# Optional: Relationship extraction configuration
+# relationships:
+#   autoDetect: true
+#   configFile: "/config/cr-relationship-rules.yaml"
+
+# Optional: Field description enrichment
+# Uncomment to enable field descriptions from OpenAPI schemas
+# fieldDescriptions:
+#   enabled: true
+#   source: "openapi"
+#   cacheTTL: "1h"
+#   storagePattern: "property"
+
+# ============================================================================
+# Resource Filtering Configuration
+# ============================================================================
+# Control which Kubernetes resources are synchronized to Neptune.
+# Simply list the resource names you want to sync.
+#
+# IMPORTANT: You can specify resources using their short names (recommended):
+#   - pods, services, deployments, ingresses, etc.
+#   - Kind names also work: Pod, Service, Deployment, Ingress
+#   - The API group will be auto-detected
+#
+# If not specified, a default set of common resources will be synced.
+# ============================================================================
+
+resourceConfig:
+  # List of resources to sync (uncomment and customize as needed)
+  # If empty or not specified, defaults to common Kubernetes resources
+  resources: []
+    # Example: Minimal configuration
+    # - pods
+    # - services
+    # - deployments
+    
+    # Example: Production configuration
+    # - pods
+    # - services
+    # - deployments
+    # - statefulsets
+    # - daemonsets
+    # - replicasets
+    # - configmaps
+    # - secrets
+    # - persistentvolumeclaims
+    # - persistentvolumes
+    # - serviceaccounts
+    # - ingresses
+    # - networkpolicies
+    # - jobs
+    # - cronjobs
+    # - nodes
+    # - namespaces
+    # - storageclasses
+    
+    # Example: Include custom resources (CRDs)
+    # - certificates        # cert-manager
+    # - issuers            # cert-manager
+    # - virtualservices    # Istio
+    # - destinationrules   # Istio
+  
+  # Optional: Enable field descriptions from OpenAPI schemas
+  enableFieldDescriptions: false
+  
+  # Optional: Schema cache TTL
+  schemaCacheTTL: "1h"
+
+# ============================================================================
+# Quick Start Examples:
+# ============================================================================
+# 
+# 1. Sync only Pods and Services:
+#    resourceConfig:
+#      resources:
+#        - pods
+#        - services
+#
+# 2. Sync common workload resources:
+#    resourceConfig:
+#      resources:
+#        - pods
+#        - deployments
+#        - services
+#        - ingresses
+#        - configmaps
+#        - secrets
+#
+# 3. Use defaults (leave resources empty):
+#    resourceConfig:
+#      resources: []
+#
+# ============================================================================
+
+# Disable Neo4j when using Neptune
+neo4j:
+  enabled: false
+
+# KubeView is still required for Kubernetes data
+kubeview:
+  enabled: true
+  loadBalancer:
+    enabled: false
+
+# Optional: Enable Jaeger for distributed tracing
+jaeger:
+  enabled: false
+  allInOne:
+    enabled: true
+
+# Resource limits (adjust based on your workload)
+resources:
+  limits:
+    cpu: 500m
+    memory: 512Mi
+  requests:
+    cpu: 250m
+    memory: 256Mi
+
+# Service account configuration
+serviceAccount:
+  create: true
+  # Annotations will be automatically added for IRSA based on neptune.iam.roleArn
+  annotations: {}

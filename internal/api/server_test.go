@@ -7,9 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"kube-kg/internal/kubeview"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"kube-kg/internal/kubeview"
 )
 
 // MockKubeviewClient is a mock implementation of the KubeviewClient interface.
@@ -25,9 +26,44 @@ func (m *MockKubeviewClient) ListNamespaces(ctx context.Context) (*kubeview.Name
 	return args.Get(0).(*kubeview.NamespaceListResult), args.Error(1)
 }
 
-// MockNeo4jClient is a mock implementation of the Neo4jClient interface.
+// MockNeo4jClient is a mock implementation of the GraphClient interface.
 type MockNeo4jClient struct {
 	mock.Mock
+}
+
+func (m *MockNeo4jClient) Connect(ctx context.Context) error {
+	args := m.Called(ctx)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) Close(ctx context.Context) error {
+	args := m.Called(ctx)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) Ping(ctx context.Context) error {
+	args := m.Called(ctx)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) MergeNode(ctx context.Context, node interface{}) error {
+	args := m.Called(ctx, node)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) MergeRelationship(ctx context.Context, rel interface{}) error {
+	args := m.Called(ctx, rel)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) DeleteNode(ctx context.Context, uid string) error {
+	args := m.Called(ctx, uid)
+	return args.Error(0)
+}
+
+func (m *MockNeo4jClient) BeginTx(ctx context.Context) (interface{}, error) {
+	args := m.Called(ctx)
+	return args.Get(0), args.Error(1)
 }
 
 func (m *MockNeo4jClient) VerifyConnectivity(ctx context.Context) error {
@@ -54,7 +90,7 @@ func TestHealthHandler(t *testing.T) {
 		p := new(MockProcessor)
 
 		kc.On("ListNamespaces", mock.Anything).Return(&kubeview.NamespaceListResult{}, nil)
-		nc.On("VerifyConnectivity", mock.Anything).Return(nil)
+		nc.On("Ping", mock.Anything).Return(nil)
 
 		server := NewServer(kc, nc, p)
 
@@ -64,7 +100,7 @@ func TestHealthHandler(t *testing.T) {
 		server.ServeHTTP(rr, req)
 
 		assert.Equal(t, http.StatusOK, rr.Code)
-		assert.JSONEq(t, `{"kubeview":"ok","neo4j":"ok"}`, rr.Body.String())
+		assert.JSONEq(t, `{"kubeview":"ok","graph_db":"ok"}`, rr.Body.String())
 	})
 
 	t.Run("should return 503 Service Unavailable when kubeview is down", func(t *testing.T) {
@@ -73,7 +109,7 @@ func TestHealthHandler(t *testing.T) {
 		p := new(MockProcessor)
 
 		kc.On("ListNamespaces", mock.Anything).Return(nil, assert.AnError)
-		nc.On("VerifyConnectivity", mock.Anything).Return(nil)
+		nc.On("Ping", mock.Anything).Return(nil)
 
 		server := NewServer(kc, nc, p)
 
@@ -83,16 +119,16 @@ func TestHealthHandler(t *testing.T) {
 		server.ServeHTTP(rr, req)
 
 		assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
-		assert.JSONEq(t, `{"kubeview":"unavailable","neo4j":"ok"}`, rr.Body.String())
+		assert.JSONEq(t, `{"kubeview":"unavailable","graph_db":"ok"}`, rr.Body.String())
 	})
 
-	t.Run("should return 503 Service Unavailable when neo4j is down", func(t *testing.T) {
+	t.Run("should return 503 Service Unavailable when graph db is down", func(t *testing.T) {
 		kc := new(MockKubeviewClient)
 		nc := new(MockNeo4jClient)
 		p := new(MockProcessor)
 
 		kc.On("ListNamespaces", mock.Anything).Return(&kubeview.NamespaceListResult{}, nil)
-		nc.On("VerifyConnectivity", mock.Anything).Return(assert.AnError)
+		nc.On("Ping", mock.Anything).Return(assert.AnError)
 
 		server := NewServer(kc, nc, p)
 
@@ -102,7 +138,7 @@ func TestHealthHandler(t *testing.T) {
 		server.ServeHTTP(rr, req)
 
 		assert.Equal(t, http.StatusServiceUnavailable, rr.Code)
-		assert.JSONEq(t, `{"kubeview":"ok","neo4j":"unavailable"}`, rr.Body.String())
+		assert.JSONEq(t, `{"kubeview":"ok","graph_db":"unavailable"}`, rr.Body.String())
 	})
 }
 
