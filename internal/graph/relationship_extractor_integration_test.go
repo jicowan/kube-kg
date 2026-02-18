@@ -91,25 +91,22 @@ func TestCompleteKubernetesScenario(t *testing.T) {
 		require.Len(t, ownsRels, 3)
 
 		// ReplicaSet -> Deployment
-		assert.Contains(t, ownsRels, Relationship{
-			SourceID: "rs-456",
-			TargetID: "deploy-123",
-			Type:     "OWNS",
-		})
+		assert.True(t, containsRelationship(ownsRels, "rs-456", "deploy-123", "OWNS"))
+		rel := findRelationship(ownsRels, "rs-456", "deploy-123", "OWNS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "Deployment", rel.Properties["owner_kind"])
 
 		// Pod1 -> ReplicaSet
-		assert.Contains(t, ownsRels, Relationship{
-			SourceID: "pod-789",
-			TargetID: "rs-456",
-			Type:     "OWNS",
-		})
+		assert.True(t, containsRelationship(ownsRels, "pod-789", "rs-456", "OWNS"))
+		rel = findRelationship(ownsRels, "pod-789", "rs-456", "OWNS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "ReplicaSet", rel.Properties["owner_kind"])
 
 		// Pod2 -> ReplicaSet
-		assert.Contains(t, ownsRels, Relationship{
-			SourceID: "pod-790",
-			TargetID: "rs-456",
-			Type:     "OWNS",
-		})
+		assert.True(t, containsRelationship(ownsRels, "pod-790", "rs-456", "OWNS"))
+		rel = findRelationship(ownsRels, "pod-790", "rs-456", "OWNS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "ReplicaSet", rel.Properties["owner_kind"])
 	})
 
 	t.Run("verify MOUNTS relationships", func(t *testing.T) {
@@ -117,32 +114,28 @@ func TestCompleteKubernetesScenario(t *testing.T) {
 		require.Len(t, mountsRels, 4)
 
 		// Pod1 -> ConfigMap
-		assert.Contains(t, mountsRels, Relationship{
-			SourceID: "pod-789",
-			TargetID: "cm-222",
-			Type:     "MOUNTS",
-		})
+		assert.True(t, containsRelationship(mountsRels, "pod-789", "cm-222", "MOUNTS"))
+		rel := findRelationship(mountsRels, "pod-789", "cm-222", "MOUNTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "ConfigMap", rel.Properties["volume_type"])
 
 		// Pod1 -> Secret
-		assert.Contains(t, mountsRels, Relationship{
-			SourceID: "pod-789",
-			TargetID: "secret-333",
-			Type:     "MOUNTS",
-		})
+		assert.True(t, containsRelationship(mountsRels, "pod-789", "secret-333", "MOUNTS"))
+		rel = findRelationship(mountsRels, "pod-789", "secret-333", "MOUNTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "Secret", rel.Properties["volume_type"])
 
 		// Pod2 -> ConfigMap
-		assert.Contains(t, mountsRels, Relationship{
-			SourceID: "pod-790",
-			TargetID: "cm-222",
-			Type:     "MOUNTS",
-		})
+		assert.True(t, containsRelationship(mountsRels, "pod-790", "cm-222", "MOUNTS"))
+		rel = findRelationship(mountsRels, "pod-790", "cm-222", "MOUNTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "ConfigMap", rel.Properties["volume_type"])
 
 		// Pod2 -> Secret
-		assert.Contains(t, mountsRels, Relationship{
-			SourceID: "pod-790",
-			TargetID: "secret-333",
-			Type:     "MOUNTS",
-		})
+		assert.True(t, containsRelationship(mountsRels, "pod-790", "secret-333", "MOUNTS"))
+		rel = findRelationship(mountsRels, "pod-790", "secret-333", "MOUNTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, "Secret", rel.Properties["volume_type"])
 	})
 
 	t.Run("verify SELECTS relationships", func(t *testing.T) {
@@ -150,18 +143,16 @@ func TestCompleteKubernetesScenario(t *testing.T) {
 		require.Len(t, selectsRels, 2)
 
 		// Service -> Pod1
-		assert.Contains(t, selectsRels, Relationship{
-			SourceID: "svc-111",
-			TargetID: "pod-789",
-			Type:     "SELECTS",
-		})
+		assert.True(t, containsRelationship(selectsRels, "svc-111", "pod-789", "SELECTS"))
+		rel := findRelationship(selectsRels, "svc-111", "pod-789", "SELECTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, 2, rel.Properties["match_labels"])
 
 		// Service -> Pod2
-		assert.Contains(t, selectsRels, Relationship{
-			SourceID: "svc-111",
-			TargetID: "pod-790",
-			Type:     "SELECTS",
-		})
+		assert.True(t, containsRelationship(selectsRels, "svc-111", "pod-790", "SELECTS"))
+		rel = findRelationship(selectsRels, "svc-111", "pod-790", "SELECTS")
+		assert.NotNil(t, rel.Properties)
+		assert.Equal(t, 2, rel.Properties["match_labels"])
 	})
 
 	t.Run("verify all relationships are valid", func(t *testing.T) {
@@ -346,4 +337,22 @@ func filterRelationships(relationships []Relationship, sourceID, targetID, relTy
 		}
 	}
 	return filtered
+}
+
+func containsRelationship(relationships []Relationship, sourceID, targetID, relType string) bool {
+	for _, rel := range relationships {
+		if rel.SourceID == sourceID && rel.TargetID == targetID && rel.Type == relType {
+			return true
+		}
+	}
+	return false
+}
+
+func findRelationship(relationships []Relationship, sourceID, targetID, relType string) *Relationship {
+	for _, rel := range relationships {
+		if rel.SourceID == sourceID && rel.TargetID == targetID && rel.Type == relType {
+			return &rel
+		}
+	}
+	return nil
 }

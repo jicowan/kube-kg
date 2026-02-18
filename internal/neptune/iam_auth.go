@@ -2,9 +2,15 @@ package neptune
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net/http"
 	"sync"
 	"time"
+
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/config"
 )
 
 // IAMAuthProvider provides IAM authentication tokens for Neptune.
@@ -62,39 +68,40 @@ func (p *IAMAuthProvider) GetToken(ctx context.Context) (string, error) {
 }
 
 // generateToken generates a new IAM authentication token.
+// Note: For Neptune HTTP API, we use SigV4 request signing instead of tokens.
+// This method is kept for compatibility but SignRequest should be used for HTTP API.
 func (p *IAMAuthProvider) generateToken(ctx context.Context) (string, error) {
-	// TODO: Implement actual IAM token generation using AWS SDK v2
-	// This would use the AWS SDK's auth.BuildAuthToken function
-	// For now, return a placeholder
-
-	// Example implementation (requires AWS SDK v2):
-	/*
-		import (
-			"github.com/aws/aws-sdk-go-v2/config"
-			"github.com/aws/aws-sdk-go-v2/feature/rds/auth"
-		)
-
-		cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(p.region))
-		if err != nil {
-			return "", err
-		}
-
-		authToken, err := auth.BuildAuthToken(
-			ctx,
-			fmt.Sprintf("%s:%d", p.endpoint, p.port),
-			p.region,
-			"neptune-db",
-			cfg.Credentials,
-		)
-		if err != nil {
-			return "", err
-		}
-
-		return authToken, nil
-	*/
-
-	// Placeholder implementation
+	// For Neptune HTTP API, token-based auth is not used.
+	// Use SignRequest method instead for signing HTTP requests.
 	return fmt.Sprintf("iam-token-%s-%s-%d", p.region, p.endpoint, p.port), nil
+}
+
+// SignRequest signs an HTTP request using AWS SigV4 for Neptune.
+func (p *IAMAuthProvider) SignRequest(ctx context.Context, req *http.Request, body []byte) error {
+	// Load AWS config
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(p.region))
+	if err != nil {
+		return fmt.Errorf("failed to load AWS config: %w", err)
+	}
+
+	// Get credentials
+	creds, err := cfg.Credentials.Retrieve(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve credentials: %w", err)
+	}
+
+	// Calculate payload hash
+	hash := sha256.Sum256(body)
+	payloadHash := hex.EncodeToString(hash[:])
+
+	// Create signer and sign request
+	signer := v4.NewSigner()
+	err = signer.SignHTTP(ctx, creds, req, payloadHash, "neptune-db", p.region, time.Now())
+	if err != nil {
+		return fmt.Errorf("failed to sign request: %w", err)
+	}
+
+	return nil
 }
 
 // InvalidateToken invalidates the cached token, forcing a refresh on next GetToken call.

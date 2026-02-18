@@ -37,11 +37,14 @@ func (e ErrorCategory) String() string {
 // Common errors
 var (
 	ErrConnectionClosed    = errors.New("connection closed")
+	ErrConnectionFailed    = errors.New("connection failed")
 	ErrInvalidQuery        = errors.New("invalid query")
 	ErrTimeout             = errors.New("operation timeout")
 	ErrMaxRetriesExceeded  = errors.New("maximum retry attempts exceeded")
 	ErrConnectionUnhealthy = errors.New("connection is unhealthy")
 	ErrContextCanceled     = errors.New("context canceled")
+	ErrAuthenticationFailed = errors.New("authentication failed")
+	ErrThrottling          = errors.New("request throttled")
 )
 
 // OperationError wraps an error with additional context about the operation.

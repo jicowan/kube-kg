@@ -293,6 +293,10 @@ func (m *eventBufferingMockGraphClient) BatchMergeNodesAndRelationships(ctx cont
 	return nil
 }
 
+func (m *eventBufferingMockGraphClient) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
 func (m *eventBufferingMockGraphClient) Close(ctx context.Context) error {
 	return nil
 }
@@ -331,6 +335,10 @@ func (m *slowMockGraphClient) DeleteNode(ctx context.Context, uid string) error 
 
 func (m *slowMockGraphClient) BatchMergeNodesAndRelationships(ctx context.Context, nodes []*graph.Node, relationships []graph.Relationship) error {
 	return nil
+}
+
+func (m *slowMockGraphClient) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
 }
 
 func (m *slowMockGraphClient) Close(ctx context.Context) error {
@@ -375,6 +383,10 @@ func (m *orderTrackingGraphClient) DeleteNode(ctx context.Context, uid string) e
 
 func (m *orderTrackingGraphClient) BatchMergeNodesAndRelationships(ctx context.Context, nodes []*graph.Node, relationships []graph.Relationship) error {
 	return nil
+}
+
+func (m *orderTrackingGraphClient) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
 }
 
 func (m *orderTrackingGraphClient) Close(ctx context.Context) error {

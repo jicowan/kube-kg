@@ -108,6 +108,10 @@ func (m *mockGraphClientForQueue) BatchMergeNodesAndRelationships(ctx context.Co
 	return nil
 }
 
+func (m *mockGraphClientForQueue) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
 func TestNeptuneUpdateQueue_QueueAndProcess(t *testing.T) {
 	ctx := context.Background()
 	mockClient := &mockGraphClientForQueue{}

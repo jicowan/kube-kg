@@ -86,15 +86,11 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				Type:     "OWNS",
 			},
 			wantPart: []string{
-				"g.mergeE",
-				"Direction.OUT",
-				"deployment-uid-123",
-				"Direction.IN",
-				"replicaset-uid-456",
-				"T.label",
-				"OWNS",
-				"onCreate",
-				"onMatch",
+				"g.V('deployment-uid-123').as('s')",
+				"V('replicaset-uid-456')",
+				"coalesce",
+				"inE('OWNS')",
+				"addE('OWNS').from('s')",
 			},
 		},
 		{
@@ -105,10 +101,10 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				Type:     "SELECTS",
 			},
 			wantPart: []string{
-				"g.mergeE",
-				"service-uid-789",
-				"pod-uid-111",
-				"SELECTS",
+				"g.V('service-uid-789').as('s')",
+				"V('pod-uid-111')",
+				"inE('SELECTS')",
+				"addE('SELECTS')",
 			},
 		},
 		{
@@ -119,10 +115,10 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				Type:     "MOUNTS",
 			},
 			wantPart: []string{
-				"g.mergeE",
-				"pod-uid-222",
-				"configmap-uid-333",
-				"MOUNTS",
+				"g.V('pod-uid-222').as('s')",
+				"V('configmap-uid-333')",
+				"inE('MOUNTS')",
+				"addE('MOUNTS')",
 			},
 		},
 		{
@@ -133,10 +129,10 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				Type:     "REFERENCES",
 			},
 			wantPart: []string{
-				"g.mergeE",
-				"certificate-uid-444",
-				"secret-uid-555",
-				"REFERENCES",
+				"g.V('certificate-uid-444').as('s')",
+				"V('secret-uid-555')",
+				"inE('REFERENCES')",
+				"addE('REFERENCES')",
 			},
 		},
 		{
@@ -147,9 +143,9 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				Type:     "OWNS",
 			},
 			wantPart: []string{
-				"g.mergeE",
-				"uid-with-''quotes''", // Escaped quotes
-				"OWNS",
+				"uid-with-\\'quotes\\'", // Escaped quotes with backslash
+				"inE('OWNS')",
+				"addE('OWNS')",
 			},
 		},
 	}
@@ -166,17 +162,17 @@ func TestClient_buildMergeRelationshipQuery(t *testing.T) {
 				}
 			}
 
-			// Verify query structure
-			if !strings.HasPrefix(query, "g.mergeE") {
-				t.Errorf("buildMergeRelationshipQuery() query should start with 'g.mergeE', got %v", query)
+			// Verify query structure - should use conditional pattern
+			if !strings.HasPrefix(query, "g.V(") {
+				t.Errorf("buildMergeRelationshipQuery() query should start with 'g.V(', got %v", query)
 			}
 
-			if !strings.Contains(query, "option(onCreate") {
-				t.Errorf("buildMergeRelationshipQuery() query should contain 'option(onCreate', got %v", query)
+			if !strings.Contains(query, "coalesce") {
+				t.Errorf("buildMergeRelationshipQuery() query should contain 'coalesce', got %v", query)
 			}
 
-			if !strings.Contains(query, "option(onMatch") {
-				t.Errorf("buildMergeRelationshipQuery() query should contain 'option(onMatch', got %v", query)
+			if !strings.Contains(query, "addE(") {
+				t.Errorf("buildMergeRelationshipQuery() query should contain 'addE(', got %v", query)
 			}
 		})
 	}
@@ -203,9 +199,9 @@ func TestClient_MergeRelationship_Idempotency(t *testing.T) {
 		t.Errorf("buildMergeRelationshipQuery() should produce identical queries for same relationship, got:\n%v\nvs\n%v", query1, query2)
 	}
 
-	// Verify the query uses mergeE (which is idempotent)
-	if !strings.Contains(query1, "mergeE") {
-		t.Errorf("buildMergeRelationshipQuery() should use mergeE for idempotency, got %v", query1)
+	// Verify the query uses coalesce pattern (which is idempotent)
+	if !strings.Contains(query1, "coalesce") {
+		t.Errorf("buildMergeRelationshipQuery() should use coalesce for idempotency, got %v", query1)
 	}
 }
 
@@ -240,16 +236,16 @@ func TestClient_MergeRelationship_AllRelationshipTypes(t *testing.T) {
 				t.Errorf("buildMergeRelationshipQuery() should contain relationship type %v, got %v", relType, query)
 			}
 
-			// Verify query structure
-			if !strings.HasPrefix(query, "g.mergeE") {
-				t.Errorf("buildMergeRelationshipQuery() should start with 'g.mergeE', got %v", query)
+			// Verify query structure - uses conditional pattern
+			if !strings.HasPrefix(query, "g.V(") {
+				t.Errorf("buildMergeRelationshipQuery() should start with 'g.V(', got %v", query)
 			}
 		})
 	}
 }
 
 func TestClient_MergeRelationship_QueryFormat(t *testing.T) {
-	// Test that the query follows the correct Gremlin mergeE format
+	// Test that the query follows the correct Gremlin conditional edge creation format
 	client := &Client{}
 
 	rel := graph.Relationship{
@@ -261,16 +257,14 @@ func TestClient_MergeRelationship_QueryFormat(t *testing.T) {
 	query := client.buildMergeRelationshipQuery(rel)
 
 	// The query should follow this pattern:
-	// g.mergeE([(Direction.OUT): 'source', (Direction.IN): 'target', (T.label): 'TYPE'])
-	//   .option(onCreate, [:])
-	//   .option(onMatch, [:])
+	// g.V('source').as('s').V('target').coalesce(__.inE('TYPE').where(outV().hasId('source')), __.addE('TYPE').from('s'))
 
 	expectedPatterns := []string{
-		"g.mergeE([",
-		"(Direction.OUT):",
-		"(Direction.IN):",
-		"(T.label):",
-		"]).option(onCreate, [:]).option(onMatch, [:])",
+		"g.V('source-123').as('s')",
+		"V('target-456')",
+		"coalesce",
+		"inE('OWNS')",
+		"addE('OWNS').from('s')",
 	}
 
 	for _, pattern := range expectedPatterns {
@@ -292,7 +286,7 @@ func TestClient_MergeRelationship_EscapingSpecialCharacters(t *testing.T) {
 			name:     "single quotes",
 			sourceID: "uid-with-'quotes'",
 			targetID: "target",
-			wantIn:   "uid-with-''quotes''", // Single quotes should be doubled
+			wantIn:   "uid-with-\\'quotes\\'", // Single quotes should be backslash-escaped
 		},
 		{
 			name:     "backslashes",
@@ -304,7 +298,7 @@ func TestClient_MergeRelationship_EscapingSpecialCharacters(t *testing.T) {
 			name:     "both special characters",
 			sourceID: "uid-with-'quotes'-and-\\backslash",
 			targetID: "target",
-			wantIn:   "uid-with-''quotes''-and-\\\\backslash",
+			wantIn:   "uid-with-\\'quotes\\'-and-\\\\backslash",
 		},
 	}
 

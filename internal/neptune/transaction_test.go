@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"kube-kg/internal/graph"
+	"log"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ func createTestClient() *Client {
 	return &Client{
 		config: cfg,
 		pool:   pool,
+		logger: log.Default(),
 	}
 }
 
@@ -49,6 +51,7 @@ func TestBeginTx(t *testing.T) {
 				return &Client{
 					config: cfg,
 					pool:   pool,
+					logger: log.Default(),
 				}
 			},
 			wantErr: false,

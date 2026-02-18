@@ -242,12 +242,12 @@ func TestEscapeString(t *testing.T) {
 		{
 			name:  "single quote",
 			input: "test'value",
-			want:  "test''value",
+			want:  "test\\'value",
 		},
 		{
 			name:  "multiple single quotes",
 			input: "it's a 'test'",
-			want:  "it''s a ''test''",
+			want:  "it\\'s a \\'test\\'",
 		},
 		{
 			name:  "backslash",
@@ -257,7 +257,17 @@ func TestEscapeString(t *testing.T) {
 		{
 			name:  "mixed special characters",
 			input: "test's\\path",
-			want:  "test''s\\\\path",
+			want:  "test\\'s\\\\path",
+		},
+		{
+			name:  "newline",
+			input: "line1\nline2",
+			want:  "line1\\nline2",
+		},
+		{
+			name:  "tab",
+			input: "col1\tcol2",
+			want:  "col1\\tcol2",
 		},
 	}
 

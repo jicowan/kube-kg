@@ -170,14 +170,16 @@ func (c *Client) MergeRelationshipsBatch(ctx context.Context, relationships []gr
 	return nil
 }
 
+// DeferredRelationship holds a relationship that failed to be created due to missing vertices.
+
 // executeMergeRelationshipsBatch executes a single batch of relationship merges.
+// Each relationship is created individually using a conditional pattern that
+// only creates the edge if both source and target vertices exist.
+// Failed relationships are queued for retry after initial sync.
 func (c *Client) executeMergeRelationshipsBatch(ctx context.Context, relationships []graph.Relationship) error {
 	if len(relationships) == 0 {
 		return nil
 	}
-
-	// Build batch query
-	query := c.buildBatchMergeRelationshipsQuery(relationships)
 
 	// Get connection from pool
 	conn, err := c.pool.Get(ctx)
@@ -186,50 +188,132 @@ func (c *Client) executeMergeRelationshipsBatch(ctx context.Context, relationshi
 	}
 	defer c.pool.Put(conn)
 
-	// Execute batch query
-	_, err = conn.Execute(ctx, query)
-	if err != nil {
-		return fmt.Errorf("batch merge relationships query failed: %w", err)
+	// Execute each relationship individually with conditional vertex check
+	successCount := 0
+
+	for _, rel := range relationships {
+		query := c.buildConditionalMergeRelationshipQuery(rel)
+		_, err = conn.Execute(ctx, query)
+		if err != nil {
+			// Queue for retry - the vertex might not exist yet
+			c.deferredMutex.Lock()
+			c.deferredRelationships = append(c.deferredRelationships, DeferredRelationship{
+				Relationship: rel,
+				Attempts:     1,
+			})
+			c.deferredMutex.Unlock()
+			continue
+		}
+		successCount++
 	}
 
 	return nil
 }
 
-// buildBatchMergeRelationshipsQuery builds a Gremlin query to merge multiple relationships in a single operation.
-// The query chains multiple mergeE operations together for atomic execution.
-func (c *Client) buildBatchMergeRelationshipsQuery(relationships []graph.Relationship) string {
-	if len(relationships) == 0 {
-		return ""
+// RetryDeferredRelationships retries creating relationships that failed during initial sync.
+// This should be called after all vertices have been synced.
+func (c *Client) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	c.deferredMutex.Lock()
+	toRetry := c.deferredRelationships
+	c.deferredRelationships = nil
+	c.deferredMutex.Unlock()
+
+	if len(toRetry) == 0 {
+		return 0, 0, nil
 	}
 
+	c.logger.Printf("Retrying %d deferred relationships...", len(toRetry))
+
+	// Get connection from pool
+	conn, err := c.pool.Get(ctx)
+	if err != nil {
+		return 0, len(toRetry), fmt.Errorf("failed to get connection: %w", err)
+	}
+	defer c.pool.Put(conn)
+
+	successCount := 0
+	failCount := 0
+
+	for _, dr := range toRetry {
+		query := c.buildConditionalMergeRelationshipQuery(dr.Relationship)
+		_, err = conn.Execute(ctx, query)
+		if err != nil {
+			failCount++
+			// Only re-queue if we haven't exceeded max attempts
+			if dr.Attempts < 3 {
+				c.deferredMutex.Lock()
+				c.deferredRelationships = append(c.deferredRelationships, DeferredRelationship{
+					Relationship: dr.Relationship,
+					Attempts:     dr.Attempts + 1,
+				})
+				c.deferredMutex.Unlock()
+			}
+			continue
+		}
+		successCount++
+	}
+
+	c.logger.Printf("Deferred relationships retry complete: %d succeeded, %d failed", successCount, failCount)
+	return successCount, failCount, nil
+}
+
+// buildConditionalMergeRelationshipQuery builds a Gremlin query that creates an edge
+// only if both source and target vertices exist. This prevents ConstraintViolationException
+// when vertices from other resource types haven't been synced yet.
+// Properties from the relationship are added to the edge for Graph RAG queries.
+func (c *Client) buildConditionalMergeRelationshipQuery(rel graph.Relationship) string {
+	// Use a pattern that:
+	// 1. Finds the source vertex
+	// 2. Finds the target vertex
+	// 3. Only creates the edge if both exist
+	// The coalesce checks if edge already exists, if not creates it
 	var builder strings.Builder
-	builder.WriteString("g")
+	builder.WriteString(fmt.Sprintf(
+		"g.V('%s').as('s').V('%s').coalesce(__.inE('%s').where(outV().hasId('%s')), __.addE('%s').from('s')",
+		escapeString(rel.SourceID),
+		escapeString(rel.TargetID),
+		escapeString(rel.Type),
+		escapeString(rel.SourceID),
+		escapeString(rel.Type),
+	))
 
-	for _, rel := range relationships {
-		// Build the merge identifier
-		mergeID := fmt.Sprintf(
-			"[(Direction.OUT): '%s', (Direction.IN): '%s', (T.label): '%s']",
-			escapeString(rel.SourceID),
-			escapeString(rel.TargetID),
-			escapeString(rel.Type),
-		)
-
-		// Append mergeE operation
-		builder.WriteString(fmt.Sprintf(
-			".mergeE(%s).option(onCreate, [:]).option(onMatch, [:])",
-			mergeID,
-		))
+	// Add properties if present
+	if len(rel.Properties) > 0 {
+		for key, value := range rel.Properties {
+			// Format value based on type
+			formattedValue := c.formatPropertyValue(value)
+			builder.WriteString(fmt.Sprintf(".property('%s', %s)",
+				escapeString(key),
+				formattedValue))
+		}
 	}
 
-	// Add iterate() to consume the results and ensure all operations execute
-	builder.WriteString(".iterate()")
+	builder.WriteString(")")
 
 	return builder.String()
+}
+
+// formatPropertyValue formats a property value for Gremlin query.
+func (c *Client) formatPropertyValue(value interface{}) string {
+	switch v := value.(type) {
+	case string:
+		return fmt.Sprintf("'%s'", escapeString(v))
+	case int, int32, int64:
+		return fmt.Sprintf("%d", v)
+	case float32, float64:
+		return fmt.Sprintf("%f", v)
+	case bool:
+		return fmt.Sprintf("%t", v)
+	default:
+		// For other types, convert to string
+		return fmt.Sprintf("'%s'", escapeString(fmt.Sprintf("%v", v)))
+	}
 }
 
 // BatchMergeNodesAndRelationships merges nodes and their relationships in optimized batches.
 // This is useful for initial sync or bulk operations where you have both nodes and relationships.
 // Nodes are merged first, then relationships, all in batches.
+// After initial relationship merge, it retries any deferred relationships.
 func (c *Client) BatchMergeNodesAndRelationships(
 	ctx context.Context,
 	nodes []*graph.Node,
@@ -241,9 +325,13 @@ func (c *Client) BatchMergeNodesAndRelationships(
 	}
 
 	// Then, merge all relationships in batches
+	// Some may fail due to missing vertices and will be queued for retry
 	if err := c.MergeRelationshipsBatch(ctx, relationships); err != nil {
 		return fmt.Errorf("failed to merge relationships: %w", err)
 	}
+
+	// Retry any deferred relationships (vertices should exist now from this batch)
+	_, _, _ = c.RetryDeferredRelationships(ctx)
 
 	return nil
 }

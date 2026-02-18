@@ -1,33 +1,25 @@
 package k8sloader
 
 import (
-	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestNewConfigManager(t *testing.T) {
 	tests := []struct {
 		name          string
-		configMap     *corev1.ConfigMap
+		configContent string
 		expectDefault bool
 		expectError   bool
 	}{
 		{
 			name: "valid configuration",
-			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      DefaultConfigMapName,
-					Namespace: "default",
-				},
-				Data: map[string]string{
-					DefaultConfigMapKey: `
+			configContent: `
 resources:
   - group: ""
     kind: Pod
@@ -36,28 +28,18 @@ resources:
 enableFieldDescriptions: false
 schemaCacheTTL: 1h
 `,
-				},
-			},
 			expectDefault: false,
 			expectError:   false,
 		},
 		{
-			name:          "missing ConfigMap uses default",
-			configMap:     nil,
+			name:          "missing file uses default",
+			configContent: "",
 			expectDefault: true,
 			expectError:   false,
 		},
 		{
-			name: "invalid YAML uses default",
-			configMap: &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      DefaultConfigMapName,
-					Namespace: "default",
-				},
-				Data: map[string]string{
-					DefaultConfigMapKey: `invalid: yaml: content: [`,
-				},
-			},
+			name:          "invalid YAML uses default",
+			configContent: `invalid: yaml: content: [`,
 			expectDefault: true,
 			expectError:   false,
 		},
@@ -65,17 +47,20 @@ schemaCacheTTL: 1h
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			clientset := fake.NewSimpleClientset()
-			if tt.configMap != nil {
-				_, err := clientset.CoreV1().ConfigMaps("default").Create(
-					context.Background(),
-					tt.configMap,
-					metav1.CreateOptions{},
-				)
+			var configPath string
+
+			if tt.configContent != "" {
+				// Create temporary config file
+				tmpDir := t.TempDir()
+				configPath = filepath.Join(tmpDir, "config.yaml")
+				err := os.WriteFile(configPath, []byte(tt.configContent), 0644)
 				require.NoError(t, err)
+			} else {
+				// Use non-existent path
+				configPath = "/nonexistent/config.yaml"
 			}
 
-			cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
+			cm, err := NewConfigManager(configPath)
 
 			if tt.expectError {
 				assert.Error(t, err)
@@ -102,13 +87,10 @@ schemaCacheTTL: 1h
 }
 
 func TestConfigManager_GetResourceConfig(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+
+	configContent := `
 resources:
   - group: ""
     kind: Pod
@@ -116,12 +98,11 @@ resources:
     kind: Deployment
 enableFieldDescriptions: true
 schemaCacheTTL: 2h
-`,
-		},
-	}
+`
+	err := os.WriteFile(configPath, []byte(configContent), 0644)
+	require.NoError(t, err)
 
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
+	cm, err := NewConfigManager(configPath)
 	require.NoError(t, err)
 
 	config, err := cm.GetResourceConfig()
@@ -138,22 +119,18 @@ schemaCacheTTL: 2h
 }
 
 func TestConfigManager_GetResourceConfig_ReturnsCopy(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+
+	configContent := `
 resources:
   - group: ""
     kind: Pod
-`,
-		},
-	}
+`
+	err := os.WriteFile(configPath, []byte(configContent), 0644)
+	require.NoError(t, err)
 
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
+	cm, err := NewConfigManager(configPath)
 	require.NoError(t, err)
 
 	config1, err := cm.GetResourceConfig()
@@ -486,206 +463,19 @@ func TestConfigManager_DeduplicateResources(t *testing.T) {
 	}
 }
 
-func TestConfigManager_Watch(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            DefaultConfigMapName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
-resources:
-  - group: ""
-    kind: Pod
-`,
-		},
-	}
-
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	changeDetected := make(chan *ResourceConfig, 1)
-	onChange := func(config *ResourceConfig) {
-		changeDetected <- config
-	}
-
-	err = cm.Watch(ctx, onChange)
-	require.NoError(t, err)
-
-	// Give the watch goroutine time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Update the ConfigMap
-	updatedConfigMap := configMap.DeepCopy()
-	updatedConfigMap.ResourceVersion = "2"
-	updatedConfigMap.Data[DefaultConfigMapKey] = `
-resources:
-  - group: ""
-    kind: Pod
-  - group: apps
-    kind: Deployment
-`
-
-	_, err = clientset.CoreV1().ConfigMaps("default").Update(
-		context.Background(),
-		updatedConfigMap,
-		metav1.UpdateOptions{},
-	)
-	require.NoError(t, err)
-
-	// Wait for the change to be detected
-	select {
-	case config := <-changeDetected:
-		assert.Equal(t, 2, len(config.Resources))
-	case <-time.After(2 * time.Second):
-		t.Fatal("Configuration change not detected within timeout")
-	}
-}
-
-func TestConfigManager_Watch_InvalidUpdate(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            DefaultConfigMapName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
-resources:
-  - group: ""
-    kind: Pod
-`,
-		},
-	}
-
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	changeDetected := make(chan *ResourceConfig, 1)
-	onChange := func(config *ResourceConfig) {
-		changeDetected <- config
-	}
-
-	err = cm.Watch(ctx, onChange)
-	require.NoError(t, err)
-
-	// Give the watch goroutine time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Get the initial config
-	initialConfig, err := cm.GetResourceConfig()
-	require.NoError(t, err)
-
-	// Update the ConfigMap with invalid data
-	updatedConfigMap := configMap.DeepCopy()
-	updatedConfigMap.ResourceVersion = "2"
-	updatedConfigMap.Data[DefaultConfigMapKey] = `invalid: yaml: [`
-
-	_, err = clientset.CoreV1().ConfigMaps("default").Update(
-		context.Background(),
-		updatedConfigMap,
-		metav1.UpdateOptions{},
-	)
-	require.NoError(t, err)
-
-	// Wait a bit to ensure the watch processes the event
-	time.Sleep(200 * time.Millisecond)
-
-	// Configuration should remain unchanged
-	currentConfig, err := cm.GetResourceConfig()
-	require.NoError(t, err)
-	assert.Equal(t, len(initialConfig.Resources), len(currentConfig.Resources))
-
-	// onChange should not have been called
-	select {
-	case <-changeDetected:
-		t.Fatal("onChange should not have been called for invalid update")
-	default:
-		// Expected: no change detected
-	}
-}
-
-func TestConfigManager_Watch_ConfigMapDeleted(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            DefaultConfigMapName,
-			Namespace:       "default",
-			ResourceVersion: "1",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
-resources:
-  - group: ""
-    kind: Pod
-  - group: apps
-    kind: Deployment
-`,
-		},
-	}
-
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
-	require.NoError(t, err)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	changeDetected := make(chan *ResourceConfig, 1)
-	onChange := func(config *ResourceConfig) {
-		changeDetected <- config
-	}
-
-	err = cm.Watch(ctx, onChange)
-	require.NoError(t, err)
-
-	// Give the watch goroutine time to start
-	time.Sleep(100 * time.Millisecond)
-
-	// Delete the ConfigMap
-	err = clientset.CoreV1().ConfigMaps("default").Delete(
-		context.Background(),
-		DefaultConfigMapName,
-		metav1.DeleteOptions{},
-	)
-	require.NoError(t, err)
-
-	// Wait for the change to be detected
-	select {
-	case config := <-changeDetected:
-		// Should fall back to default configuration
-		defaultConfig := DefaultResourceConfig()
-		assert.Equal(t, len(defaultConfig.Resources), len(config.Resources))
-	case <-time.After(2 * time.Second):
-		t.Fatal("Configuration change not detected within timeout")
-	}
-}
-
 func TestConfigManager_ConcurrentAccess(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+
+	configContent := `
 resources:
   - group: ""
     kind: Pod
-`,
-		},
-	}
+`
+	err := os.WriteFile(configPath, []byte(configContent), 0644)
+	require.NoError(t, err)
 
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
+	cm, err := NewConfigManager(configPath)
 	require.NoError(t, err)
 
 	// Simulate concurrent reads
@@ -707,76 +497,33 @@ resources:
 	}
 }
 
-func TestConfigManager_DefaultConfigMapName(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
-resources:
-  - group: ""
-    kind: Pod
-`,
-		},
-	}
-
-	clientset := fake.NewSimpleClientset(configMap)
-
-	// Pass empty string for configMapName
-	cm, err := NewConfigManager(clientset, "default", "")
+func TestConfigManager_DefaultPath(t *testing.T) {
+	// Test with empty path (should use default)
+	cm, err := NewConfigManager("")
 	require.NoError(t, err)
 
+	// Should fall back to defaults since default path likely doesn't exist in test
 	config, err := cm.GetResourceConfig()
 	require.NoError(t, err)
 	assert.NotNil(t, config)
-}
-
-func TestConfigManager_MissingConfigMapKey(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			"wrong-key": `resources: []`,
-		},
-	}
-
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
-
-	// Should not error, but should use default config
-	require.NoError(t, err)
-
-	config, err := cm.GetResourceConfig()
-	require.NoError(t, err)
-
-	// Should have default resources
-	defaultConfig := DefaultResourceConfig()
-	assert.Equal(t, len(defaultConfig.Resources), len(config.Resources))
+	assert.Greater(t, len(config.Resources), 0) // Should have default resources
 }
 
 func TestConfigManager_NamespacedPointerCopy(t *testing.T) {
 	namespaced := true
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "default",
-		},
-		Data: map[string]string{
-			DefaultConfigMapKey: `
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.yaml")
+
+	configContent := `
 resources:
   - group: ""
     kind: Pod
     namespaced: true
-`,
-		},
-	}
+`
+	err := os.WriteFile(configPath, []byte(configContent), 0644)
+	require.NoError(t, err)
 
-	clientset := fake.NewSimpleClientset(configMap)
-	cm, err := NewConfigManager(clientset, "default", DefaultConfigMapName)
+	cm, err := NewConfigManager(configPath)
 	require.NoError(t, err)
 
 	config, err := cm.GetResourceConfig()
@@ -792,4 +539,64 @@ resources:
 	require.NoError(t, err)
 	require.NotNil(t, config2.Resources[0].Namespaced)
 	assert.Equal(t, namespaced, *config2.Resources[0].Namespaced)
+}
+
+func TestConfigManager_LoadConfig(t *testing.T) {
+	tests := []struct {
+		name        string
+		content     string
+		expectError bool
+		validate    func(*testing.T, *ResourceConfig)
+	}{
+		{
+			name: "valid config file",
+			content: `
+resources:
+  - group: ""
+    kind: Pod
+  - group: apps
+    kind: Deployment
+schemaCacheTTL: 30m
+`,
+			expectError: false,
+			validate: func(t *testing.T, config *ResourceConfig) {
+				assert.Equal(t, 2, len(config.Resources))
+				assert.Equal(t, 30*time.Minute, config.SchemaCacheTTL)
+			},
+		},
+		{
+			name:        "file does not exist",
+			content:     "",
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := &configManager{}
+
+			if tt.content != "" {
+				tmpDir := t.TempDir()
+				configPath := filepath.Join(tmpDir, "config.yaml")
+				err := os.WriteFile(configPath, []byte(tt.content), 0644)
+				require.NoError(t, err)
+				cm.configPath = configPath
+			} else {
+				cm.configPath = "/nonexistent/path/config.yaml"
+			}
+
+			err := cm.loadConfig()
+
+			if tt.expectError {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+				if tt.validate != nil {
+					config, err := cm.GetResourceConfig()
+					require.NoError(t, err)
+					tt.validate(t, config)
+				}
+			}
+		})
+	}
 }

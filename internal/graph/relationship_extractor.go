@@ -10,17 +10,67 @@ import (
 type RelationshipExtractor struct {
 	// resourceIndex maps resource UIDs to resources for efficient lookup
 	resourceIndex map[string]kubeview.KubernetesResource
+	// resourceByName provides O(1) lookup by (kind, name, namespace) - secondary index
+	resourceByName map[resourceKey]string
+	// podsByNamespace provides namespace-scoped pod lists for efficient selector matching
+	podsByNamespace map[string][]kubeview.KubernetesResource
+	// missingTargets tracks resources that were referenced but not found
+	missingTargets map[string][]MissingTarget
+}
+
+// MissingTarget represents a relationship target that wasn't found in the resource index.
+type MissingTarget struct {
+	SourceUID        string
+	SourceKind       string
+	SourceName       string
+	TargetKind       string
+	TargetName       string
+	TargetNamespace  string
+	RelationshipType string
+}
+
+// resourceKey is used as a composite key for O(1) resource lookups by name.
+type resourceKey struct {
+	kind      string
+	name      string
+	namespace string
 }
 
 // NewRelationshipExtractor creates a new relationship extractor.
 func NewRelationshipExtractor(resources []kubeview.KubernetesResource) *RelationshipExtractor {
 	index := make(map[string]kubeview.KubernetesResource)
+	byName := make(map[resourceKey]string)
+	podsByNS := make(map[string][]kubeview.KubernetesResource)
+
 	for _, r := range resources {
 		index[r.Metadata.UID] = r
+
+		// Build secondary index for O(1) lookup by (kind, name, namespace)
+		key := resourceKey{
+			kind:      r.Kind,
+			name:      r.Metadata.Name,
+			namespace: r.Metadata.Namespace,
+		}
+		byName[key] = r.Metadata.UID
+
+		// Build pod index for efficient selector matching
+		if r.Kind == "Pod" {
+			ns := r.Metadata.Namespace
+			podsByNS[ns] = append(podsByNS[ns], r)
+		}
 	}
+
 	return &RelationshipExtractor{
-		resourceIndex: index,
+		resourceIndex:   index,
+		resourceByName:  byName,
+		podsByNamespace: podsByNS,
+		missingTargets:  make(map[string][]MissingTarget),
 	}
+}
+
+// GetMissingTargets returns all missing targets that were encountered during relationship extraction.
+func (e *RelationshipExtractor) GetMissingTargets() map[string][]MissingTarget {
+	return e.missingTargets
 }
 
 // ExtractAll extracts all relationships from a resource.
@@ -99,6 +149,10 @@ func (e *RelationshipExtractor) extractOwnerReferences(resource kubeview.Kuberne
 			SourceID: resource.Metadata.UID,
 			TargetID: owner.UID,
 			Type:     "OWNS",
+			Properties: map[string]interface{}{
+				"owner_kind": owner.Kind,
+				"owner_name": owner.Name,
+			},
 		})
 	}
 
@@ -123,23 +177,29 @@ func (e *RelationshipExtractor) extractServiceSelectors(resource kubeview.Kubern
 		return relationships
 	}
 
+	// Format selector as string for properties
+	selectorStr := ""
+	for k, v := range serviceSpec.Selector {
+		if selectorStr != "" {
+			selectorStr += ","
+		}
+		selectorStr += k + "=" + v
+	}
+
 	// Find all pods that match the selector
-	for _, targetResource := range e.resourceIndex {
-		if targetResource.Kind != "Pod" {
-			continue
-		}
-
-		// Check if pod is in the same namespace
-		if targetResource.Metadata.Namespace != resource.Metadata.Namespace {
-			continue
-		}
-
+	// Only search pods in the same namespace (much more efficient than scanning all resources)
+	podsInNamespace := e.podsByNamespace[resource.Metadata.Namespace]
+	for _, targetResource := range podsInNamespace {
 		// Check if all selector labels match
 		if e.labelsMatch(serviceSpec.Selector, targetResource.Metadata.Labels) {
 			relationships = append(relationships, Relationship{
 				SourceID: resource.Metadata.UID,
 				TargetID: targetResource.Metadata.UID,
 				Type:     "SELECTS",
+				Properties: map[string]interface{}{
+					"selector":     selectorStr,
+					"match_labels": len(serviceSpec.Selector),
+				},
 			})
 		}
 	}
@@ -152,7 +212,7 @@ func (e *RelationshipExtractor) extractServiceSelectors(resource kubeview.Kubern
 func (e *RelationshipExtractor) extractVolumeMounts(resource kubeview.KubernetesResource) []Relationship {
 	var relationships []Relationship
 
-	// Parse pod spec to get volumes
+	// Parse pod spec to get volumes and container volume mounts
 	var podSpec struct {
 		Volumes []struct {
 			Name      string `json:"name"`
@@ -163,35 +223,77 @@ func (e *RelationshipExtractor) extractVolumeMounts(resource kubeview.Kubernetes
 				SecretName string `json:"secretName"`
 			} `json:"secret,omitempty"`
 		} `json:"volumes"`
+		Containers []struct {
+			VolumeMounts []struct {
+				Name      string `json:"name"`
+				MountPath string `json:"mountPath"`
+				ReadOnly  bool   `json:"readOnly"`
+			} `json:"volumeMounts"`
+		} `json:"containers"`
 	}
 	if err := json.Unmarshal(resource.Spec, &podSpec); err != nil {
 		return relationships
 	}
 
+	// Build a map of volume name to mount details
+	volumeMountDetails := make(map[string]struct {
+		MountPath string
+		ReadOnly  bool
+	})
+	for _, container := range podSpec.Containers {
+		for _, mount := range container.VolumeMounts {
+			// Use first mount path found for each volume
+			if _, exists := volumeMountDetails[mount.Name]; !exists {
+				volumeMountDetails[mount.Name] = struct {
+					MountPath string
+					ReadOnly  bool
+				}{
+					MountPath: mount.MountPath,
+					ReadOnly:  mount.ReadOnly,
+				}
+			}
+		}
+	}
+
 	// Process each volume
 	for _, volume := range podSpec.Volumes {
+		var targetUID string
+		var volumeType string
+		var targetName string
+
 		// Handle ConfigMap volumes
 		if volume.ConfigMap != nil && volume.ConfigMap.Name != "" {
-			targetUID := e.findResourceUID("ConfigMap", volume.ConfigMap.Name, resource.Metadata.Namespace)
-			if targetUID != "" {
-				relationships = append(relationships, Relationship{
-					SourceID: resource.Metadata.UID,
-					TargetID: targetUID,
-					Type:     "MOUNTS",
-				})
-			}
+			volumeType = "ConfigMap"
+			targetName = volume.ConfigMap.Name
+			targetUID = e.findResourceUIDOrTrack(resource, "ConfigMap", targetName, resource.Metadata.Namespace, "MOUNTS")
 		}
 
 		// Handle Secret volumes
 		if volume.Secret != nil && volume.Secret.SecretName != "" {
-			targetUID := e.findResourceUID("Secret", volume.Secret.SecretName, resource.Metadata.Namespace)
-			if targetUID != "" {
-				relationships = append(relationships, Relationship{
-					SourceID: resource.Metadata.UID,
-					TargetID: targetUID,
-					Type:     "MOUNTS",
-				})
+			volumeType = "Secret"
+			targetName = volume.Secret.SecretName
+			targetUID = e.findResourceUIDOrTrack(resource, "Secret", targetName, resource.Metadata.Namespace, "MOUNTS")
+		}
+
+		if targetUID != "" {
+			// Build relationship properties
+			properties := map[string]interface{}{
+				"volume_type": volumeType,
+				"volume_name": volume.Name,
 			}
+
+			// Add mount details if available
+			if mountDetails, exists := volumeMountDetails[volume.Name]; exists {
+				properties["mount_path"] = mountDetails.MountPath
+				properties["read_only"] = mountDetails.ReadOnly
+			}
+
+			relationships = append(relationships, Relationship{
+				SourceID:   resource.Metadata.UID,
+				TargetID:   targetUID,
+				Type:       "MOUNTS",
+				Properties: properties,
+			})
 		}
 	}
 
@@ -218,12 +320,15 @@ func (e *RelationshipExtractor) extractRunsOnRelationship(resource kubeview.Kube
 
 	// Find the Node resource by name
 	// Nodes are cluster-scoped, so namespace is empty
-	targetUID := e.findResourceUID("Node", podSpec.NodeName, "")
+	targetUID := e.findResourceUIDOrTrack(resource, "Node", podSpec.NodeName, "", "RUNS_ON")
 	if targetUID != "" {
 		relationships = append(relationships, Relationship{
 			SourceID: resource.Metadata.UID,
 			TargetID: targetUID,
 			Type:     "RUNS_ON",
+			Properties: map[string]interface{}{
+				"node_name": podSpec.NodeName,
+			},
 		})
 	}
 
@@ -251,12 +356,15 @@ func (e *RelationshipExtractor) extractUsesRelationship(resource kubeview.Kubern
 
 	// Find the ServiceAccount resource by name
 	// ServiceAccounts are namespaced, so use the same namespace as the Pod
-	targetUID := e.findResourceUID("ServiceAccount", serviceAccountName, resource.Metadata.Namespace)
+	targetUID := e.findResourceUIDOrTrack(resource, "ServiceAccount", serviceAccountName, resource.Metadata.Namespace, "USES")
 	if targetUID != "" {
 		relationships = append(relationships, Relationship{
 			SourceID: resource.Metadata.UID,
 			TargetID: targetUID,
 			Type:     "USES",
+			Properties: map[string]interface{}{
+				"service_account_name": serviceAccountName,
+			},
 		})
 	}
 
@@ -301,12 +409,16 @@ func (e *RelationshipExtractor) extractRBACRelationships(resource kubeview.Kuber
 			targetNamespace = resource.Metadata.Namespace
 		}
 
-		targetUID = e.findResourceUID(roleBinding.RoleRef.Kind, roleBinding.RoleRef.Name, targetNamespace)
+		targetUID = e.findResourceUIDOrTrack(resource, roleBinding.RoleRef.Kind, roleBinding.RoleRef.Name, targetNamespace, "BINDS")
 		if targetUID != "" {
 			relationships = append(relationships, Relationship{
 				SourceID: resource.Metadata.UID,
 				TargetID: targetUID,
 				Type:     "BINDS",
+				Properties: map[string]interface{}{
+					"role_kind": roleBinding.RoleRef.Kind,
+					"role_name": roleBinding.RoleRef.Name,
+				},
 			})
 		}
 	}
@@ -327,12 +439,17 @@ func (e *RelationshipExtractor) extractRBACRelationships(resource kubeview.Kuber
 			subjectNamespace = resource.Metadata.Namespace
 		}
 
-		targetUID := e.findResourceUID("ServiceAccount", subject.Name, subjectNamespace)
+		targetUID := e.findResourceUIDOrTrack(resource, "ServiceAccount", subject.Name, subjectNamespace, "GRANTS")
 		if targetUID != "" {
 			relationships = append(relationships, Relationship{
 				SourceID: resource.Metadata.UID,
 				TargetID: targetUID,
 				Type:     "GRANTS",
+				Properties: map[string]interface{}{
+					"subject_kind":      subject.Kind,
+					"subject_name":      subject.Name,
+					"subject_namespace": subjectNamespace,
+				},
 			})
 		}
 	}
@@ -359,17 +476,23 @@ func (e *RelationshipExtractor) extractAppliesToRelationship(resource kubeview.K
 	// Empty podSelector means it applies to all pods in the namespace
 	selector := networkPolicySpec.PodSelector.MatchLabels
 
+	// Format selector as string for properties
+	selectorStr := ""
+	if len(selector) > 0 {
+		for k, v := range selector {
+			if selectorStr != "" {
+				selectorStr += ","
+			}
+			selectorStr += k + "=" + v
+		}
+	} else {
+		selectorStr = "*" // Empty selector matches all pods
+	}
+
 	// Find all pods that match the selector in the same namespace
-	for _, targetResource := range e.resourceIndex {
-		if targetResource.Kind != "Pod" {
-			continue
-		}
-
-		// Check if pod is in the same namespace
-		if targetResource.Metadata.Namespace != resource.Metadata.Namespace {
-			continue
-		}
-
+	// Only search pods in the same namespace (much more efficient than scanning all resources)
+	podsInNamespace := e.podsByNamespace[resource.Metadata.Namespace]
+	for _, targetResource := range podsInNamespace {
 		// Check if all selector labels match
 		// Empty selector matches all pods in the namespace
 		if e.labelsMatch(selector, targetResource.Metadata.Labels) {
@@ -377,6 +500,11 @@ func (e *RelationshipExtractor) extractAppliesToRelationship(resource kubeview.K
 				SourceID: resource.Metadata.UID,
 				TargetID: targetResource.Metadata.UID,
 				Type:     "APPLIES_TO",
+				Properties: map[string]interface{}{
+					"pod_selector":  selectorStr,
+					"match_labels":  len(selector),
+					"policy_namespace": resource.Metadata.Namespace,
+				},
 			})
 		}
 	}
@@ -389,14 +517,17 @@ func (e *RelationshipExtractor) extractAppliesToRelationship(resource kubeview.K
 // Ingress resources can have multiple rules, each with multiple paths
 // Each path can reference a backend service
 // Services are namespaced, use the same namespace as the Ingress
+// Creates one relationship per path with path-specific metadata for Graph RAG queries
 func (e *RelationshipExtractor) extractRoutesToRelationship(resource kubeview.KubernetesResource) []Relationship {
 	var relationships []Relationship
 
 	// Parse Ingress spec to get rules
 	var ingressSpec struct {
 		Rules []struct {
+			Host string `json:"host,omitempty"`
 			HTTP *struct {
 				Paths []struct {
+					Path string `json:"path"`
 					Backend struct {
 						Service *struct {
 							Name string `json:"name"`
@@ -414,9 +545,6 @@ func (e *RelationshipExtractor) extractRoutesToRelationship(resource kubeview.Ku
 		return relationships
 	}
 
-	// Track services we've already created relationships for to avoid duplicates
-	seenServices := make(map[string]bool)
-
 	// Process each rule
 	for _, rule := range ingressSpec.Rules {
 		if rule.HTTP == nil {
@@ -431,21 +559,36 @@ func (e *RelationshipExtractor) extractRoutesToRelationship(resource kubeview.Ku
 
 			serviceName := path.Backend.Service.Name
 
-			// Skip if we've already created a relationship for this service
-			if seenServices[serviceName] {
-				continue
-			}
-
 			// Find the Service resource by name
 			// Services are namespaced, so use the same namespace as the Ingress
-			targetUID := e.findResourceUID("Service", serviceName, resource.Metadata.Namespace)
+			targetUID := e.findResourceUIDOrTrack(resource, "Service", serviceName, resource.Metadata.Namespace, "ROUTES_TO")
 			if targetUID != "" {
+				// Build properties with path-specific metadata
+				properties := map[string]interface{}{
+					"path":         path.Path,
+					"service_name": serviceName,
+				}
+
+				if rule.Host != "" {
+					properties["ingress_host"] = rule.Host
+				}
+
+				// Add port information if available
+				if path.Backend.Service.Port != nil {
+					if path.Backend.Service.Port.Number > 0 {
+						properties["port_number"] = path.Backend.Service.Port.Number
+					}
+					if path.Backend.Service.Port.Name != "" {
+						properties["port_name"] = path.Backend.Service.Port.Name
+					}
+				}
+
 				relationships = append(relationships, Relationship{
-					SourceID: resource.Metadata.UID,
-					TargetID: targetUID,
-					Type:     "ROUTES_TO",
+					SourceID:   resource.Metadata.UID,
+					TargetID:   targetUID,
+					Type:       "ROUTES_TO",
+					Properties: properties,
 				})
-				seenServices[serviceName] = true
 			}
 		}
 	}
@@ -475,12 +618,15 @@ func (e *RelationshipExtractor) extractClaimsRelationship(resource kubeview.Kube
 
 	// Find the PersistentVolume resource by name
 	// PersistentVolumes are cluster-scoped, so namespace is empty
-	targetUID := e.findResourceUID("PersistentVolume", pvcSpec.VolumeName, "")
+	targetUID := e.findResourceUIDOrTrack(resource, "PersistentVolume", pvcSpec.VolumeName, "", "CLAIMS")
 	if targetUID != "" {
 		relationships = append(relationships, Relationship{
 			SourceID: resource.Metadata.UID,
 			TargetID: targetUID,
 			Type:     "CLAIMS",
+			Properties: map[string]interface{}{
+				"volume_name": pvcSpec.VolumeName,
+			},
 		})
 	}
 
@@ -499,14 +645,35 @@ func (e *RelationshipExtractor) labelsMatch(selector, targetLabels map[string]st
 
 // findResourceUID finds the UID of a resource by kind, name, and namespace.
 func (e *RelationshipExtractor) findResourceUID(kind, name, namespace string) string {
-	for _, resource := range e.resourceIndex {
-		if resource.Kind == kind &&
-			resource.Metadata.Name == name &&
-			resource.Metadata.Namespace == namespace {
-			return resource.Metadata.UID
-		}
+	key := resourceKey{
+		kind:      kind,
+		name:      name,
+		namespace: namespace,
 	}
-	return ""
+	return e.resourceByName[key]
+}
+
+// findResourceUIDOrTrack finds the UID of a resource and tracks it as missing if not found.
+func (e *RelationshipExtractor) findResourceUIDOrTrack(
+	sourceResource kubeview.KubernetesResource,
+	targetKind, targetName, targetNamespace, relationshipType string,
+) string {
+	uid := e.findResourceUID(targetKind, targetName, targetNamespace)
+	if uid == "" {
+		// Record missing target
+		missing := MissingTarget{
+			SourceUID:        sourceResource.Metadata.UID,
+			SourceKind:       sourceResource.Kind,
+			SourceName:       sourceResource.Metadata.Name,
+			TargetKind:       targetKind,
+			TargetName:       targetName,
+			TargetNamespace:  targetNamespace,
+			RelationshipType: relationshipType,
+		}
+		key := sourceResource.Metadata.UID
+		e.missingTargets[key] = append(e.missingTargets[key], missing)
+	}
+	return uid
 }
 
 // ExtractRelationshipsFromResources is a convenience function that extracts

@@ -84,6 +84,7 @@ type mockGraphClient struct {
 	deleteNodeFunc                      func(ctx context.Context, uid string) error
 	beginTxFunc                         func(ctx context.Context) (graph.Transaction, error)
 	batchMergeNodesAndRelationshipsFunc func(ctx context.Context, nodes []*graph.Node, relationships []graph.Relationship) error
+	retryDeferredRelationshipsFunc      func(ctx context.Context) (int, int, error)
 }
 
 func (m *mockGraphClient) Connect(ctx context.Context) error {
@@ -140,6 +141,14 @@ func (m *mockGraphClient) BatchMergeNodesAndRelationships(ctx context.Context, n
 		return m.batchMergeNodesAndRelationshipsFunc(ctx, nodes, relationships)
 	}
 	return nil
+}
+
+func (m *mockGraphClient) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	if m.retryDeferredRelationshipsFunc != nil {
+		return m.retryDeferredRelationshipsFunc(ctx)
+	}
+	// Return 0 successes, 0 failures, no error by default
+	return 0, 0, nil
 }
 
 // TestNewResourceLoader_Success tests successful creation of ResourceLoader.

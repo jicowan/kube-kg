@@ -726,11 +726,22 @@ func TestExtractRoutesToRelationship(t *testing.T) {
 		extractor := NewRelationshipExtractor(resources)
 		relationships := extractor.extractRoutesToRelationship(ingress)
 
-		// Should only create one relationship even though there are multiple paths
-		require.Len(t, relationships, 1)
+		// Should create one relationship per path with path-specific metadata for Graph RAG
+		require.Len(t, relationships, 2)
+
+		// Verify first path /api
 		assert.Equal(t, "ingress-uid", relationships[0].SourceID)
 		assert.Equal(t, "service-uid", relationships[0].TargetID)
 		assert.Equal(t, "ROUTES_TO", relationships[0].Type)
+		assert.Equal(t, "/api", relationships[0].Properties["path"])
+		assert.Equal(t, 80, relationships[0].Properties["port_number"])
+
+		// Verify second path /admin
+		assert.Equal(t, "ingress-uid", relationships[1].SourceID)
+		assert.Equal(t, "service-uid", relationships[1].TargetID)
+		assert.Equal(t, "ROUTES_TO", relationships[1].Type)
+		assert.Equal(t, "/admin", relationships[1].Properties["path"])
+		assert.Equal(t, 8080, relationships[1].Properties["port_number"])
 	})
 
 	t.Run("ingress with non-existent service", func(t *testing.T) {

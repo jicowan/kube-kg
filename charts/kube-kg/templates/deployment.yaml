@@ -25,7 +25,17 @@ spec:
             # Common configuration
             - name: KUBEVIEW_URL
               value: {{ include "kube-kg.fullname" . | printf "http://%s-kubeview:8000" | quote }}
-            
+
+            # Observability configuration (optional)
+            {{- if .Values.observability.otelExporterEndpoint }}
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: {{ .Values.observability.otelExporterEndpoint | quote }}
+            {{- end }}
+            {{- if .Values.observability.clientId }}
+            - name: CLIENT_ID
+              value: {{ .Values.observability.clientId | quote }}
+            {{- end }}
+
             # Graph database type selection
             - name: GRAPH_DB_TYPE
               value: {{ .Values.graphDB.type | quote }}
@@ -49,24 +59,12 @@ spec:
               value: {{ .Values.neptune.port | quote }}
             - name: AWS_REGION
               value: {{ .Values.neptune.region | quote }}
-            - name: ENABLE_IAM_AUTH
+            - name: NEPTUNE_ENABLE_IAM_AUTH
               value: {{ .Values.neptune.iam.enabled | quote }}
-            - name: MAX_CONNECTIONS
+            - name: NEPTUNE_MAX_CONNECTIONS
               value: {{ .Values.neptune.maxConnections | quote }}
-            - name: RETRY_ATTEMPTS
+            - name: NEPTUNE_RETRY_ATTEMPTS
               value: {{ .Values.neptune.retryAttempts | quote }}
-            {{- if .Values.neptune.connectionTimeout }}
-            - name: CONNECTION_TIMEOUT
-              value: {{ .Values.neptune.connectionTimeout | quote }}
-            {{- end }}
-            {{- if .Values.neptune.queryTimeout }}
-            - name: QUERY_TIMEOUT
-              value: {{ .Values.neptune.queryTimeout | quote }}
-            {{- end }}
-            {{- if .Values.neptune.retryBackoff }}
-            - name: RETRY_BACKOFF
-              value: {{ .Values.neptune.retryBackoff | quote }}
-            {{- end }}
             {{- end }}
             
             # CRD/CR configuration (optional)

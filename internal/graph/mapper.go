@@ -13,9 +13,10 @@ type Node struct {
 
 // Relationship represents a relationship between two nodes in the graph.
 type Relationship struct {
-	SourceID string `json:"sourceId"`
-	TargetID string `json:"targetId"`
-	Type     string `json:"type"`
+	SourceID   string                 `json:"sourceId"`
+	TargetID   string                 `json:"targetId"`
+	Type       string                 `json:"type"`
+	Properties map[string]interface{} `json:"properties,omitempty"`
 }
 
 // KubernetesResourceToNode converts a Kubernetes resource to a graph node.
@@ -32,6 +33,18 @@ func KubernetesResourceToNode(resource kubeview.KubernetesResource) Node {
 	}
 	for k, v := range resource.Metadata.Annotations {
 		properties["annotation."+k] = v
+	}
+
+	// Add configuration metadata for Graph RAG queries
+	configMetadata := ExtractConfigMetadata(resource)
+	for key, value := range configMetadata {
+		properties["config."+key] = value
+	}
+
+	// Add status metadata for health and status queries
+	statusMetadata := ExtractStatusMetadata(resource)
+	for key, value := range statusMetadata {
+		properties["status."+key] = value
 	}
 
 	return Node{

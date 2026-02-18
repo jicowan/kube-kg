@@ -3,6 +3,7 @@ package neptune
 import (
 	"context"
 	"kube-kg/internal/graph"
+	"log"
 	"testing"
 	"time"
 )
@@ -24,6 +25,7 @@ func TestBuildBatchMergeNodesQuery(t *testing.T) {
 		config: &Config{
 			BatchConfig: DefaultBatchConfig(),
 		},
+		logger: log.Default(),
 	}
 
 	tests := []struct {
@@ -109,84 +111,6 @@ func TestBuildBatchMergeNodesQuery(t *testing.T) {
 	}
 }
 
-func TestBuildBatchMergeRelationshipsQuery(t *testing.T) {
-	client := &Client{
-		config: &Config{
-			BatchConfig: DefaultBatchConfig(),
-		},
-	}
-
-	tests := []struct {
-		name          string
-		relationships []graph.Relationship
-		wantNil       bool
-		contains      []string
-	}{
-		{
-			name:          "empty relationships",
-			relationships: []graph.Relationship{},
-			wantNil:       true,
-		},
-		{
-			name: "single relationship",
-			relationships: []graph.Relationship{
-				{
-					SourceID: "node-1",
-					TargetID: "node-2",
-					Type:     "OWNS",
-				},
-			},
-			contains: []string{
-				"g.mergeE",
-				"[(Direction.OUT): 'node-1', (Direction.IN): 'node-2', (T.label): 'OWNS']",
-				".option(onCreate, [:])",
-				".option(onMatch, [:])",
-				".iterate()",
-			},
-		},
-		{
-			name: "multiple relationships",
-			relationships: []graph.Relationship{
-				{
-					SourceID: "node-1",
-					TargetID: "node-2",
-					Type:     "OWNS",
-				},
-				{
-					SourceID: "node-2",
-					TargetID: "node-3",
-					Type:     "SELECTS",
-				},
-			},
-			contains: []string{
-				"g.mergeE",
-				"[(Direction.OUT): 'node-1', (Direction.IN): 'node-2', (T.label): 'OWNS']",
-				"[(Direction.OUT): 'node-2', (Direction.IN): 'node-3', (T.label): 'SELECTS']",
-				".iterate()",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			query := client.buildBatchMergeRelationshipsQuery(tt.relationships)
-
-			if tt.wantNil {
-				if query != "" {
-					t.Errorf("Expected empty query, got: %s", query)
-				}
-				return
-			}
-
-			for _, substr := range tt.contains {
-				if !contains(query, substr) {
-					t.Errorf("Query does not contain expected substring: %s\nQuery: %s", substr, query)
-				}
-			}
-		})
-	}
-}
-
 func TestMergeNodesBatch_EmptyNodes(t *testing.T) {
 	// Create mock client
 	client := &Client{
@@ -198,6 +122,7 @@ func TestMergeNodesBatch_EmptyNodes(t *testing.T) {
 		pool: &ConnectionPool{
 			connections: make(chan Connection, 1),
 		},
+		logger: log.Default(),
 	}
 
 	ctx := context.Background()
@@ -219,6 +144,7 @@ func TestMergeRelationshipsBatch_EmptyRelationships(t *testing.T) {
 		pool: &ConnectionPool{
 			connections: make(chan Connection, 1),
 		},
+		logger: log.Default(),
 	}
 
 	ctx := context.Background()
@@ -277,6 +203,7 @@ func TestBatchQueryOptimization(t *testing.T) {
 		config: &Config{
 			BatchConfig: DefaultBatchConfig(),
 		},
+		logger: log.Default(),
 	}
 
 	// Create a batch of nodes

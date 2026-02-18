@@ -3,6 +3,7 @@ package k8sloader
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	"kube-kg/internal/graph"
 	"kube-kg/internal/kubeview"
@@ -152,6 +153,16 @@ func (l *resourceLoader) InitialSync(ctx context.Context) error {
 		attribute.Int("resources_failed", totalErrors),
 	)
 
+	// Retry any deferred relationships now that all vertices should exist
+	successCount, failCount, err := l.graphClient.RetryDeferredRelationships(ctx)
+	if err != nil {
+		span.RecordError(err)
+	}
+	span.SetAttributes(
+		attribute.Int("deferred_relationships_succeeded", successCount),
+		attribute.Int("deferred_relationships_failed", failCount),
+	)
+
 	// Return success even if some resources failed
 	// This allows the system to continue operating with partial data
 	return nil
@@ -193,12 +204,10 @@ func (l *resourceLoader) syncClusterResource(ctx context.Context, gvr schema.Gro
 	)
 
 	var continueToken string
-	resourceCount := 0
 	errorCount := 0
 
-	// Collect resources for batching
-	var nodes []*graph.Node
-	var relationships []graph.Relationship
+	// Phase 1: Collect ALL resources first
+	var allResources []kubeview.KubernetesResource
 
 	// Paginate through all resources with page size 500
 	for {
@@ -227,7 +236,7 @@ func (l *resourceLoader) syncClusterResource(ctx context.Context, gvr schema.Gro
 			// Log error with structured context
 			span.RecordError(err)
 			span.SetAttributes(
-				attribute.Int("resources.processed", resourceCount),
+				attribute.Int("resources.collected", len(allResources)),
 				attribute.Int("errors.count", errorCount),
 				attribute.String("error.type", "list_failed"),
 			)
@@ -242,7 +251,7 @@ func (l *resourceLoader) syncClusterResource(ctx context.Context, gvr schema.Gro
 			)
 		}
 
-		// Process each resource in the current page
+		// Collect each resource
 		for i := range list.Items {
 			resource, err := ConvertToKubernetesResource(&list.Items[i])
 			if err != nil {
@@ -258,35 +267,7 @@ func (l *resourceLoader) syncClusterResource(ctx context.Context, gvr schema.Gro
 				continue
 			}
 
-			// Convert resource to graph node and extract relationships
-			node := graph.KubernetesResourceToNode(*resource)
-			rels := graph.ExtractRelationships(*resource, []kubeview.KubernetesResource{})
-
-			// Add to batch collections
-			nodes = append(nodes, &node)
-			relationships = append(relationships, rels...)
-
-			resourceCount++
-
-			// Batch insert when we reach 40 vertices (Neptune recommendation)
-			// ~200 records per transaction / 5 properties per vertex = 40 vertices
-			if len(nodes) >= 40 {
-				if err := l.batchInsertToGraph(ctx, nodes, relationships); err != nil {
-					// Log error but continue with remaining resources
-					errorCount++
-					span.RecordError(err)
-					span.SetAttributes(
-						attribute.String("error.type", "batch_insert_failed"),
-						attribute.Int("batch.nodes", len(nodes)),
-						attribute.Int("batch.relationships", len(relationships)),
-					)
-					// Continue with next batch - don't let one batch failure stop the entire sync
-				}
-
-				// Clear batch collections
-				nodes = nil
-				relationships = nil
-			}
+			allResources = append(allResources, *resource)
 		}
 
 		// Check if there are more pages
@@ -296,24 +277,38 @@ func (l *resourceLoader) syncClusterResource(ctx context.Context, gvr schema.Gro
 		}
 	}
 
-	// Insert any remaining resources in the final batch
-	if len(nodes) > 0 {
-		if err := l.batchInsertToGraph(ctx, nodes, relationships); err != nil {
+	// Phase 2: Extract relationships with full resource index
+	nodes, relationships := processResourceRelationships(allResources, gvr.Resource, "")
+
+	// Phase 3: Batch insert all resources and relationships
+	// Insert in batches of 40 vertices to respect Neptune transaction limits
+	nodeBatches, relBatches := batchNodesAndRelationships(nodes, relationships, 40)
+	for i, batchNodes := range nodeBatches {
+		if err := l.batchInsertToGraph(ctx, batchNodes, relBatches[i]); err != nil {
+			// Log error but continue with remaining resources
 			errorCount++
 			span.RecordError(err)
 			span.SetAttributes(
-				attribute.String("error.type", "final_batch_insert_failed"),
-				attribute.Int("batch.nodes", len(nodes)),
-				attribute.Int("batch.relationships", len(relationships)),
+				attribute.String("error.type", "batch_insert_failed"),
+				attribute.Int("batch.nodes", len(batchNodes)),
+				attribute.Int("batch.relationships", len(relBatches[i])),
 			)
+			// Continue with next batch - don't let one batch failure stop the entire sync
 		}
 	}
 
 	// Add final span attributes with sync summary
 	span.SetAttributes(
-		attribute.Int("resources.total", resourceCount),
+		attribute.Int("resources.total", len(allResources)),
+		attribute.Int("relationships.extracted", len(relationships)),
 		attribute.Int("errors.total", errorCount),
 		attribute.Bool("sync.completed", true),
+	)
+
+	slog.Info("completed cluster resource sync",
+		"resource_kind", gvr.Resource,
+		"resources", len(allResources),
+		"relationships", len(relationships),
 	)
 
 	return nil
@@ -461,12 +456,10 @@ func (l *resourceLoader) syncResourceInNamespace(ctx context.Context, gvr schema
 	)
 
 	var continueToken string
-	resourceCount := 0
 	errorCount := 0
 
-	// Collect resources for batching
-	var nodes []*graph.Node
-	var relationships []graph.Relationship
+	// Phase 1: Collect ALL resources first
+	var allResources []kubeview.KubernetesResource
 
 	// Paginate through all resources with page size 500
 	for {
@@ -495,7 +488,7 @@ func (l *resourceLoader) syncResourceInNamespace(ctx context.Context, gvr schema
 			// Log error with structured context
 			span.RecordError(err)
 			span.SetAttributes(
-				attribute.Int("resources.processed", resourceCount),
+				attribute.Int("resources.collected", len(allResources)),
 				attribute.Int("errors.count", errorCount),
 				attribute.String("error.type", "list_failed"),
 			)
@@ -510,7 +503,7 @@ func (l *resourceLoader) syncResourceInNamespace(ctx context.Context, gvr schema
 			)
 		}
 
-		// Process each resource in the current page
+		// Collect each resource
 		for i := range list.Items {
 			resource, err := ConvertToKubernetesResource(&list.Items[i])
 			if err != nil {
@@ -526,35 +519,7 @@ func (l *resourceLoader) syncResourceInNamespace(ctx context.Context, gvr schema
 				continue
 			}
 
-			// Convert resource to graph node and extract relationships
-			node := graph.KubernetesResourceToNode(*resource)
-			rels := graph.ExtractRelationships(*resource, []kubeview.KubernetesResource{})
-
-			// Add to batch collections
-			nodes = append(nodes, &node)
-			relationships = append(relationships, rels...)
-
-			resourceCount++
-
-			// Batch insert when we reach 40 vertices (Neptune recommendation)
-			// ~200 records per transaction / 5 properties per vertex = 40 vertices
-			if len(nodes) >= 40 {
-				if err := l.batchInsertToGraph(ctx, nodes, relationships); err != nil {
-					// Log error but continue with remaining resources
-					errorCount++
-					span.RecordError(err)
-					span.SetAttributes(
-						attribute.String("error.type", "batch_insert_failed"),
-						attribute.Int("batch.nodes", len(nodes)),
-						attribute.Int("batch.relationships", len(relationships)),
-					)
-					// Continue with next batch - don't let one batch failure stop the entire sync
-				}
-
-				// Clear batch collections
-				nodes = nil
-				relationships = nil
-			}
+			allResources = append(allResources, *resource)
 		}
 
 		// Check if there are more pages
@@ -564,24 +529,39 @@ func (l *resourceLoader) syncResourceInNamespace(ctx context.Context, gvr schema
 		}
 	}
 
-	// Insert any remaining resources in the final batch
-	if len(nodes) > 0 {
-		if err := l.batchInsertToGraph(ctx, nodes, relationships); err != nil {
+	// Phase 2: Extract relationships with full resource index
+	nodes, relationships := processResourceRelationships(allResources, gvr.Resource, namespace)
+
+	// Phase 3: Batch insert all resources and relationships
+	// Insert in batches of 40 vertices to respect Neptune transaction limits
+	nodeBatches, relBatches := batchNodesAndRelationships(nodes, relationships, 40)
+	for i, batchNodes := range nodeBatches {
+		if err := l.batchInsertToGraph(ctx, batchNodes, relBatches[i]); err != nil {
+			// Log error but continue with remaining resources
 			errorCount++
 			span.RecordError(err)
 			span.SetAttributes(
-				attribute.String("error.type", "final_batch_insert_failed"),
-				attribute.Int("batch.nodes", len(nodes)),
-				attribute.Int("batch.relationships", len(relationships)),
+				attribute.String("error.type", "batch_insert_failed"),
+				attribute.Int("batch.nodes", len(batchNodes)),
+				attribute.Int("batch.relationships", len(relBatches[i])),
 			)
+			// Continue with next batch - don't let one batch failure stop the entire sync
 		}
 	}
 
 	// Add final span attributes with sync summary
 	span.SetAttributes(
-		attribute.Int("resources.total", resourceCount),
+		attribute.Int("resources.total", len(allResources)),
+		attribute.Int("relationships.extracted", len(relationships)),
 		attribute.Int("errors.total", errorCount),
 		attribute.Bool("sync.completed", true),
+	)
+
+	slog.Info("completed namespace resource sync",
+		"resource_kind", gvr.Resource,
+		"namespace", namespace,
+		"resources", len(allResources),
+		"relationships", len(relationships),
 	)
 
 	return nil
@@ -715,6 +695,148 @@ func (l *resourceLoader) processResource(ctx context.Context, resource *kubeview
 	)
 
 	return nil
+}
+
+// processResourceRelationships extracts and validates relationships from resources.
+// This helper function handles the common pattern of:
+//  1. Creating graph nodes from resources
+//  2. Extracting relationships using the full resource index
+//  3. Validating each relationship
+//  4. Logging missing targets with appropriate detail
+//
+// Parameters:
+//   - allResources: Complete list of resources for relationship resolution
+//   - gvrResource: Resource kind name (for logging)
+//   - namespace: Namespace scope (empty string for cluster-scoped resources)
+//
+// Returns:
+//   - nodes: Graph nodes for all resources
+//   - relationships: Validated relationships between resources
+func processResourceRelationships(
+	allResources []kubeview.KubernetesResource,
+	gvrResource string,
+	namespace string,
+) ([]*graph.Node, []graph.Relationship) {
+	var nodes []*graph.Node
+	var relationships []graph.Relationship
+
+	extractor := graph.NewRelationshipExtractor(allResources)
+
+	for _, resource := range allResources {
+		// Convert resource to graph node
+		node := graph.KubernetesResourceToNode(resource)
+		nodes = append(nodes, &node)
+
+		// Extract relationships using full resource index
+		rels := extractor.ExtractAll(resource)
+
+		// Validate each relationship before adding
+		for _, rel := range rels {
+			if err := graph.ValidateRelationship(rel); err != nil {
+				logArgs := []interface{}{
+					"source", rel.SourceID,
+					"target", rel.TargetID,
+					"type", rel.Type,
+					"error", err,
+					"resource_kind", gvrResource,
+				}
+				if namespace != "" {
+					logArgs = append(logArgs, "namespace", namespace)
+				}
+				slog.Warn("invalid relationship", logArgs...)
+				continue
+			}
+			relationships = append(relationships, rel)
+		}
+	}
+
+	// Log missing targets
+	missingTargets := extractor.GetMissingTargets()
+	if len(missingTargets) > 0 {
+		totalMissing := 0
+		for _, targets := range missingTargets {
+			totalMissing += len(targets)
+		}
+
+		logArgs := []interface{}{
+			"resource_kind", gvrResource,
+			"affected_resources", len(missingTargets),
+			"missing_relationships", totalMissing,
+		}
+		if namespace != "" {
+			logArgs = append(logArgs, "namespace", namespace)
+		}
+		slog.Warn("relationships not created due to missing targets", logArgs...)
+
+		// Log detailed information for first few missing targets (avoid log spam)
+		logCount := 0
+		for _, targets := range missingTargets {
+			for _, target := range targets {
+				if logCount >= 5 {
+					break
+				}
+				slog.Debug("missing relationship target",
+					"source_kind", target.SourceKind,
+					"source_name", target.SourceName,
+					"target_kind", target.TargetKind,
+					"target_name", target.TargetName,
+					"target_namespace", target.TargetNamespace,
+					"relationship_type", target.RelationshipType,
+				)
+				logCount++
+			}
+			if logCount >= 5 {
+				break
+			}
+		}
+	}
+
+	return nodes, relationships
+}
+
+// batchNodesAndRelationships splits nodes into batches and filters relationships for each batch.
+// This helper function handles the common pattern of batching nodes while ensuring that
+// only relationships relevant to each batch are included.
+//
+// Parameters:
+//   - nodes: All nodes to be batched
+//   - relationships: All relationships to filter per batch
+//   - batchSize: Number of nodes per batch (typically 40 for Neptune)
+//
+// Returns:
+//   - nodeBatches: Slices of nodes, each slice containing up to batchSize nodes
+//   - relBatches: Corresponding relationship slices for each node batch
+func batchNodesAndRelationships(nodes []*graph.Node, relationships []graph.Relationship, batchSize int) ([][]*graph.Node, [][]graph.Relationship) {
+	var nodeBatches [][]*graph.Node
+	var relBatches [][]graph.Relationship
+
+	for i := 0; i < len(nodes); i += batchSize {
+		end := i + batchSize
+		if end > len(nodes) {
+			end = len(nodes)
+		}
+
+		batchNodes := nodes[i:end]
+
+		// Build UID set for this batch
+		nodeUIDs := make(map[string]bool, len(batchNodes))
+		for _, node := range batchNodes {
+			nodeUIDs[node.ID] = true
+		}
+
+		// Filter relationships for this batch
+		batchRels := make([]graph.Relationship, 0)
+		for _, rel := range relationships {
+			if nodeUIDs[rel.SourceID] || nodeUIDs[rel.TargetID] {
+				batchRels = append(batchRels, rel)
+			}
+		}
+
+		nodeBatches = append(nodeBatches, batchNodes)
+		relBatches = append(relBatches, batchRels)
+	}
+
+	return nodeBatches, relBatches
 }
 
 // batchInsertToGraph inserts a batch of nodes and relationships to the graph database.

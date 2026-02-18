@@ -28,25 +28,46 @@ type ConnectionPool struct {
 	closed      bool
 }
 
+// ConnectionPoolConfig holds configuration for the connection pool.
+type ConnectionPoolConfig struct {
+	Endpoint      string
+	Port          int
+	Region        string
+	EnableIAMAuth bool
+	MaxSize       int
+	Timeout       time.Duration
+}
+
 // NewConnectionPool creates a new connection pool.
 func NewConnectionPool(endpoint string, port int, maxSize int, timeout time.Duration) (*ConnectionPool, error) {
-	if maxSize <= 0 {
-		return nil, fmt.Errorf("maxSize must be positive, got: %d", maxSize)
+	// Default to IAM auth enabled for backward compatibility
+	return NewConnectionPoolWithConfig(ConnectionPoolConfig{
+		Endpoint:      endpoint,
+		Port:          port,
+		Region:        getEnv("AWS_REGION", "us-west-2"),
+		EnableIAMAuth: true,
+		MaxSize:       maxSize,
+		Timeout:       timeout,
+	})
+}
+
+// NewConnectionPoolWithConfig creates a new connection pool with full configuration.
+func NewConnectionPoolWithConfig(cfg ConnectionPoolConfig) (*ConnectionPool, error) {
+	if cfg.MaxSize <= 0 {
+		return nil, fmt.Errorf("maxSize must be positive, got: %d", cfg.MaxSize)
 	}
 
 	pool := &ConnectionPool{
-		connections: make(chan Connection, maxSize),
-		maxSize:     maxSize,
-		timeout:     timeout,
+		connections: make(chan Connection, cfg.MaxSize),
+		maxSize:     cfg.MaxSize,
+		timeout:     cfg.Timeout,
 		factory: func() (Connection, error) {
-			// TODO: Replace with actual Gremlin connection creation
-			// For now, return a mock connection
-			return newMockConnection(endpoint, port), nil
+			return NewGremlinConnection(cfg.Endpoint, cfg.Port, cfg.Region, cfg.EnableIAMAuth)
 		},
 	}
 
 	// Pre-populate pool with initial connections
-	for i := 0; i < maxSize/2; i++ {
+	for i := 0; i < cfg.MaxSize/2; i++ {
 		conn, err := pool.factory()
 		if err != nil {
 			// Log error but continue - pool can grow on demand

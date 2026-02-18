@@ -81,6 +81,16 @@ tolerations: []
 
 affinity: {}
 
+# Observability configuration (optional)
+observability:
+  # OpenTelemetry exporter endpoint (e.g., "jaeger-collector:4317")
+  # If not set, defaults to "localhost:4317"
+  otelExporterEndpoint: ""
+
+  # Client ID for identifying this instance in traces
+  # If not set, defaults to "Client-<pid>"
+  clientId: ""
+
 # Graph database configuration
 # Set graphDB.type to "neo4j" or "neptune"
 graphDB:
@@ -110,16 +120,16 @@ neptune:
   
   # Connection pool settings
   maxConnections: 10
-  
+
   # Connection timeout (optional, default: 30s)
   # connectionTimeout: "30s"
-  
+
   # Query timeout (optional, default: 60s)
   # queryTimeout: "60s"
-  
+
   # Retry settings
   retryAttempts: 3
-  
+
   # Retry backoff duration (optional, default: 1s)
   # retryBackoff: "1s"
 
@@ -157,15 +167,27 @@ relationships:
 fieldDescriptions:
   # Enable field description enrichment
   enabled: false
-  
+
   # Source for field descriptions: "openapi" or "embedded"
   source: "openapi"
-  
+
   # Cache TTL for OpenAPI schemas
   cacheTTL: "1h"
-  
+
   # Storage pattern: "property" (store as vertex properties) or "metadata-vertex" (separate vertices)
   storagePattern: "property"
+
+# Resource configuration
+resourceConfig:
+  # List of Kubernetes resource kinds to synchronize (leave empty for defaults)
+  # Example: ["pods", "services", "deployments"]
+  resources: []
+
+  # Enable field description enrichment from OpenAPI schemas
+  enableFieldDescriptions: false
+
+  # Schema cache TTL
+  schemaCacheTTL: "1h"
 
 # Dependency configurations
 kubeview:

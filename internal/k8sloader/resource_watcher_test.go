@@ -886,6 +886,10 @@ func (m *watcherMockGraphClient) BatchMergeNodesAndRelationships(ctx context.Con
 	return nil
 }
 
+func (m *watcherMockGraphClient) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
 // createWatcherTestPod creates a test pod unstructured object with UID for watcher tests.
 func createWatcherTestPod(name, namespace, uid string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{

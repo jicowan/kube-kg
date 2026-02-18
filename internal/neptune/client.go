@@ -6,17 +6,27 @@ import (
 	"kube-kg/internal/graph"
 	"log"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 )
 
 // Ensure Client implements graph.GraphClient interface
 var _ graph.GraphClient = (*Client)(nil)
 
+// DeferredRelationship represents a relationship that couldn't be created due to missing vertices.
+type DeferredRelationship struct {
+	Relationship graph.Relationship
+	Attempts     int
+}
+
 // Client is the Neptune graph database client.
 type Client struct {
-	config *Config
-	pool   *ConnectionPool
-	logger *log.Logger
+	config                *Config
+	pool                  *ConnectionPool
+	logger                *log.Logger
+	deferredRelationships []DeferredRelationship
+	deferredMutex         sync.Mutex
 }
 
 // NewClient creates a new Neptune client.
@@ -25,13 +35,15 @@ func NewClient(ctx context.Context, cfg *Config) (*Client, error) {
 		return nil, fmt.Errorf("config cannot be nil")
 	}
 
-	// Create connection pool
-	pool, err := NewConnectionPool(
-		cfg.Endpoint,
-		cfg.Port,
-		cfg.MaxConnections,
-		cfg.ConnectionTimeout,
-	)
+	// Create connection pool with full configuration
+	pool, err := NewConnectionPoolWithConfig(ConnectionPoolConfig{
+		Endpoint:      cfg.Endpoint,
+		Port:          cfg.Port,
+		Region:        cfg.Region,
+		EnableIAMAuth: cfg.EnableIAMAuth,
+		MaxSize:       cfg.MaxConnections,
+		Timeout:       cfg.ConnectionTimeout,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create connection pool: %w", err)
 	}
@@ -370,18 +382,27 @@ func (c *Client) toGremlinValue(value interface{}) string {
 
 // escapeString escapes special characters in strings for Gremlin queries.
 func escapeString(s string) string {
-	// Escape single quotes by doubling them
-	result := ""
+	// Escape special characters for Gremlin string literals
+	var builder strings.Builder
+	builder.Grow(len(s) + 10) // Pre-allocate with buffer for escaped characters
+
 	for _, ch := range s {
-		if ch == '\'' {
-			result += "''"
-		} else if ch == '\\' {
-			result += "\\\\"
-		} else {
-			result += string(ch)
+		switch ch {
+		case '\'':
+			builder.WriteString("\\'")
+		case '\\':
+			builder.WriteString("\\\\")
+		case '\n':
+			builder.WriteString("\\n")
+		case '\r':
+			builder.WriteString("\\r")
+		case '\t':
+			builder.WriteString("\\t")
+		default:
+			builder.WriteRune(ch)
 		}
 	}
-	return result
+	return builder.String()
 }
 
 // DeleteNode deletes a vertex from Neptune by its UID.
@@ -426,11 +447,15 @@ func joinStrings(strs []string, sep string) string {
 	if len(strs) == 0 {
 		return ""
 	}
-	result := strs[0]
+
+	var builder strings.Builder
+	builder.WriteString(strs[0])
 	for i := 1; i < len(strs); i++ {
-		result += sep + strs[i]
+		builder.WriteString(sep)
+		builder.WriteString(strs[i])
 	}
-	return result
+
+	return builder.String()
 }
 
 // MergeRelationship creates or updates an edge in Neptune using the mergeE pattern.
@@ -465,24 +490,21 @@ func (c *Client) MergeRelationship(ctx context.Context, rel graph.Relationship) 
 	return nil
 }
 
-// buildMergeRelationshipQuery builds a Gremlin mergeE query for a relationship.
-// Uses the mergeE pattern for idempotent edge creation.
+// buildMergeRelationshipQuery builds a Gremlin query for a relationship.
+// Uses a conditional pattern that only creates the edge if both source and target vertices exist.
+// This prevents ConstraintViolationException when vertices from other resource types haven't been synced yet.
 func (c *Client) buildMergeRelationshipQuery(rel graph.Relationship) string {
-	// Build the merge identifier using Direction.OUT and Direction.IN
-	// This uniquely identifies an edge by its source, target, and label
-	mergeID := fmt.Sprintf(
-		"[(Direction.OUT): '%s', (Direction.IN): '%s', (T.label): '%s']",
+	// Use a pattern that:
+	// 1. Finds the source vertex
+	// 2. Finds the target vertex
+	// 3. Only creates the edge if both exist
+	// The coalesce checks if edge already exists, if not creates it
+	return fmt.Sprintf(
+		"g.V('%s').as('s').V('%s').coalesce(__.inE('%s').where(outV().hasId('%s')), __.addE('%s').from('s'))",
 		escapeString(rel.SourceID),
 		escapeString(rel.TargetID),
 		escapeString(rel.Type),
+		escapeString(rel.SourceID),
+		escapeString(rel.Type),
 	)
-
-	// Construct the mergeE query
-	// onCreate and onMatch are empty maps since we don't have additional edge properties
-	query := fmt.Sprintf(
-		"g.mergeE(%s).option(onCreate, [:]).option(onMatch, [:])",
-		mergeID,
-	)
-
-	return query
 }

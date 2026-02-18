@@ -103,6 +103,12 @@ func (c *Client) BatchMergeNodesAndRelationships(ctx context.Context, nodes []*g
 	return tx.Commit(ctx)
 }
 
+// RetryDeferredRelationships is a no-op for Neo4j since it doesn't have the same
+// constraint issues as Neptune with missing vertices.
+func (c *Client) RetryDeferredRelationships(ctx context.Context) (int, int, error) {
+	return 0, 0, nil
+}
+
 // BeginTx starts a new transaction that implements the graph.Transaction interface.
 func (c *Client) BeginTx(ctx context.Context) (graph.Transaction, error) {
 	session := c.driver.NewSession(ctx, neo4j.SessionConfig{})

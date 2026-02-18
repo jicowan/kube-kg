@@ -32,6 +32,10 @@ type GraphClient interface {
 	// BatchMergeNodesAndRelationships merges nodes and relationships in optimized batches
 	// This is useful for initial sync or bulk operations
 	BatchMergeNodesAndRelationships(ctx context.Context, nodes []*Node, relationships []Relationship) error
+
+	// RetryDeferredRelationships retries creating relationships that failed during initial sync
+	// Returns (successCount, failCount, error)
+	RetryDeferredRelationships(ctx context.Context) (int, int, error)
 }
 
 // Transaction defines the interface for graph database transactions.
