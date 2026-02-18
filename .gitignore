@@ -9,3 +9,4 @@ charts/kube-kg/values-neptune.yaml
 charts/kube-kg/charts/
 scripts/
 *.test
+kube-kg
