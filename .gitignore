@@ -6,4 +6,6 @@
 .claude/
 charts/kube-kg/values-neptune-simple.yaml
 charts/kube-kg/values-neptune.yaml
+charts/kube-kg/charts/
 scripts/
+*.test
