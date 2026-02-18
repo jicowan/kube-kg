@@ -1,9 +1,9 @@
-./kube-kg
-charts/kube-kg/charts
-charts/kube-kg/Chart.lock
 .vscode/
 .kiro/
+.bmad-core/
 .idea/
 .gemini/
 .claude/
-.bmad-core/
+charts/kube-kg/values-neptune-simple.yaml
+charts/kube-kg/values-neptune.yaml
+scripts/
