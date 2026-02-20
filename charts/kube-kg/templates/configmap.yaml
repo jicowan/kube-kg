@@ -19,40 +19,40 @@ data:
     {{- else }}
       # Default resources (when none specified)
       # Core resources
-      - kind: pods
-      - kind: services
-      - kind: configmaps
-      - kind: secrets
-      - kind: persistentvolumeclaims
-      - kind: serviceaccounts
-      
+      - kind: Pod
+      - kind: Service
+      - kind: ConfigMap
+      - kind: Secret
+      - kind: PersistentVolumeClaim
+      - kind: ServiceAccount
+
       # Apps resources
-      - kind: deployments
-      - kind: replicasets
-      - kind: statefulsets
-      - kind: daemonsets
-      
+      - kind: Deployment
+      - kind: ReplicaSet
+      - kind: StatefulSet
+      - kind: DaemonSet
+
       # Batch resources
-      - kind: jobs
-      - kind: cronjobs
-      
+      - kind: Job
+      - kind: CronJob
+
       # Networking resources
-      - kind: ingresses
-      - kind: networkpolicies
-      
+      - kind: Ingress
+      - kind: NetworkPolicy
+
       # RBAC resources
-      - kind: roles
-      - kind: rolebindings
-      - kind: clusterroles
-      - kind: clusterrolebindings
-      
+      - kind: Role
+      - kind: RoleBinding
+      - kind: ClusterRole
+      - kind: ClusterRoleBinding
+
       # Cluster-scoped resources
-      - kind: nodes
-      - kind: persistentvolumes
-      - kind: namespaces
-      
+      - kind: Node
+      - kind: PersistentVolume
+      - kind: Namespace
+
       # Storage resources
-      - kind: storageclasses
+      - kind: StorageClass
     {{- end }}
     
     # Enable field description enrichment from OpenAPI schemas (optional)

@@ -286,21 +286,18 @@ func (rd *resourceDiscovery) kindToResource(kind string) (string, error) {
 	// Convert to lowercase
 	lower := strings.ToLower(kind)
 
+	// Check special cases that need "es" first (before checking if already plural)
+	// These words end in s/ss/x/ch/sh and need "es" for pluralization
+	specialCases := []string{"ingress", "address", "process", "class"}
+	for _, special := range specialCases {
+		if strings.HasSuffix(lower, special) {
+			return lower + "es", nil
+		}
+	}
+
 	// Check if it's already a plural resource name (ends with 's' but not 'ss')
 	// Common plural resources: pods, services, endpoints, nodes, etc.
 	if strings.HasSuffix(lower, "s") && !strings.HasSuffix(lower, "ss") {
-		// Check if this looks like it's already plural by checking common patterns
-		// Most Kubernetes resources that end in 's' are already plural
-		// Exceptions are resources like "Ingress" which need "es"
-
-		// Special cases that need "es" even though they end in "s"
-		specialCases := []string{"ingress", "address", "process", "class"}
-		for _, special := range specialCases {
-			if strings.HasSuffix(lower, special) {
-				return lower + "es", nil
-			}
-		}
-
 		// Already plural (e.g., "pods", "services", "endpoints")
 		return lower, nil
 	}
