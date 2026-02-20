@@ -83,6 +83,10 @@ affinity: {}
 
 # Observability configuration (optional)
 observability:
+  # Enable or disable OpenTelemetry tracing
+  # If not set, defaults to true
+  otelEnabled: false
+
   # OpenTelemetry exporter endpoint (e.g., "jaeger-collector:4317")
   # If not set, defaults to "localhost:4317"
   otelExporterEndpoint: ""

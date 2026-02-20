@@ -35,21 +35,27 @@ func main() {
 	cfg := config.LoadConfig()
 	slog.Info("Configuration loaded successfully", "graph_db_type", cfg.GraphDBType)
 
-	// Initialize OpenTelemetry
-	tracerProvider, err := observability.InitTracerProvider(ctx, cfg.OtelExporterEndpoint)
-	if err != nil {
-		slog.Error("failed to initialize tracer provider", "error", err)
-		os.Exit(1)
-	}
-	defer func() {
-		// Use a background context for shutdown to ensure it completes
-		if err := tracerProvider.Shutdown(context.Background()); err != nil {
-			slog.Error("failed to shutdown tracer provider", "error", err)
+	// Initialize OpenTelemetry (conditionally)
+	if cfg.OtelEnabled {
+		tracerProvider, err := observability.InitTracerProvider(ctx, cfg.OtelExporterEndpoint)
+		if err != nil {
+			slog.Error("failed to initialize tracer provider", "error", err)
+			os.Exit(1)
 		}
-	}()
+		defer func() {
+			// Use a background context for shutdown to ensure it completes
+			if err := tracerProvider.Shutdown(context.Background()); err != nil {
+				slog.Error("failed to shutdown tracer provider", "error", err)
+			}
+		}()
+		slog.Info("OpenTelemetry tracing enabled", "endpoint", cfg.OtelExporterEndpoint)
+	} else {
+		slog.Info("OpenTelemetry tracing disabled")
+	}
 
 	// Initialize graph database client based on configuration
 	var graphClient graph.GraphClient
+	var err error
 	switch cfg.GraphDBType {
 	case "neptune":
 		graphClient, err = initializeNeptuneClient(ctx, cfg)

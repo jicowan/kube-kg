@@ -27,6 +27,8 @@ spec:
               value: {{ include "kube-kg.fullname" . | printf "http://%s-kubeview:8000" | quote }}
 
             # Observability configuration (optional)
+            - name: OTEL_ENABLED
+              value: {{ .Values.observability.otelEnabled | quote }}
             {{- if .Values.observability.otelExporterEndpoint }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ .Values.observability.otelExporterEndpoint | quote }}

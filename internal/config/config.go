@@ -12,6 +12,7 @@ type Config struct {
 	// Common configuration
 	KubeviewURL          string
 	ClientID             string
+	OtelEnabled          bool
 	OtelExporterEndpoint string
 
 	// Graph database type selection
@@ -35,6 +36,13 @@ type Config struct {
 
 // LoadConfig loads configuration from environment variables.
 func LoadConfig() *Config {
+	otelEnabled := true
+	if otelStr := os.Getenv("OTEL_ENABLED"); otelStr != "" {
+		if enabled, err := strconv.ParseBool(otelStr); err == nil {
+			otelEnabled = enabled
+		}
+	}
+
 	otelEndpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	if otelEndpoint == "" {
 		otelEndpoint = "localhost:4317"
@@ -84,6 +92,7 @@ func LoadConfig() *Config {
 	return &Config{
 		KubeviewURL:          os.Getenv("KUBEVIEW_URL"),
 		ClientID:             clientId,
+		OtelEnabled:          otelEnabled,
 		OtelExporterEndpoint: otelEndpoint,
 
 		GraphDBType: graphDBType,
