@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
 )
 
 // Connection represents a Neptune connection (placeholder for actual Gremlin connection).
@@ -57,17 +60,35 @@ func NewConnectionPoolWithConfig(cfg ConnectionPoolConfig) (*ConnectionPool, err
 		return nil, fmt.Errorf("maxSize must be positive, got: %d", cfg.MaxSize)
 	}
 
+	// Load AWS config once if IAM auth is enabled (shared across all connections)
+	var sharedAWSConfig *aws.Config
+	if cfg.EnableIAMAuth {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(cfg.Region))
+		if err != nil {
+			return nil, fmt.Errorf("failed to load AWS config: %w", err)
+		}
+		sharedAWSConfig = &awsCfg
+	}
+
 	pool := &ConnectionPool{
 		connections: make(chan Connection, cfg.MaxSize),
 		maxSize:     cfg.MaxSize,
 		timeout:     cfg.Timeout,
 		factory: func() (Connection, error) {
-			return NewGremlinConnection(cfg.Endpoint, cfg.Port, cfg.Region, cfg.EnableIAMAuth)
+			return NewGremlinConnectionWithAWSConfig(cfg.Endpoint, cfg.Port, cfg.Region, cfg.EnableIAMAuth, sharedAWSConfig)
 		},
 	}
 
 	// Pre-populate pool with initial connections
-	for i := 0; i < cfg.MaxSize/2; i++ {
+	// Only pre-populate 1-2 connections to avoid startup delays
+	initialConns := 2
+	if cfg.MaxSize < 2 {
+		initialConns = 1
+	}
+	for i := 0; i < initialConns; i++ {
 		conn, err := pool.factory()
 		if err != nil {
 			// Log error but continue - pool can grow on demand

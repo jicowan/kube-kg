@@ -83,6 +83,29 @@ func NewGremlinConnection(endpoint string, port int, region string, enableIAMAut
 	return conn, nil
 }
 
+// NewGremlinConnectionWithAWSConfig creates a new Gremlin connection with a pre-loaded AWS config.
+// This is more efficient when creating multiple connections as it avoids loading AWS config repeatedly.
+func NewGremlinConnectionWithAWSConfig(endpoint string, port int, region string, enableIAMAuth bool, awsConfig *aws.Config) (*GremlinConnection, error) {
+	conn := &GremlinConnection{
+		endpoint:      endpoint,
+		port:          port,
+		region:        region,
+		enableIAMAuth: enableIAMAuth,
+		awsConfig:     awsConfig,
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        100,
+				MaxIdleConnsPerHost: 100,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
+		closed: false,
+	}
+
+	return conn, nil
+}
+
 // Execute executes a Gremlin query via Neptune's HTTP API.
 func (c *GremlinConnection) Execute(ctx context.Context, query string) (interface{}, error) {
 	c.mutex.RLock()
