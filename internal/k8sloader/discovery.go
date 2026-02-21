@@ -283,37 +283,20 @@ func (rd *resourceDiscovery) kindToResource(kind string) (string, error) {
 		return "", fmt.Errorf("kind cannot be empty")
 	}
 
-	// Convert to lowercase
-	lower := strings.ToLower(kind)
-
-	// Check special cases that need "es" first (before checking if already plural)
-	// These words end in s/ss/x/ch/sh and need "es" for pluralization
-	specialCases := []string{"ingress", "address", "process", "class"}
-	for _, special := range specialCases {
-		if strings.HasSuffix(lower, special) {
-			return lower + "es", nil
+	// Search through all cached API resources to find the resource name for this Kind
+	// This queries the actual API server data instead of guessing pluralization rules
+	for _, resourceList := range rd.cache {
+		for _, resource := range resourceList.APIResources {
+			// Match Kind (case-insensitive comparison)
+			if strings.EqualFold(resource.Kind, kind) {
+				return resource.Name, nil
+			}
 		}
 	}
 
-	// Check if it's already a plural resource name (ends with 's' but not 'ss')
-	// Common plural resources: pods, services, endpoints, nodes, etc.
-	if strings.HasSuffix(lower, "s") && !strings.HasSuffix(lower, "ss") {
-		// Already plural (e.g., "pods", "services", "endpoints")
-		return lower, nil
-	}
-
-	// Apply pluralization rules
-	switch {
-	case strings.HasSuffix(lower, "y"):
-		// Replace 'y' with 'ies' (e.g., "NetworkPolicy" -> "networkpolicies")
-		return lower[:len(lower)-1] + "ies", nil
-	case strings.HasSuffix(lower, "x"):
-		// Add 'es' (e.g., "Index" -> "indexes")
-		return lower + "es", nil
-	default:
-		// Default: add 's' (e.g., "Pod" -> "pods")
-		return lower + "s", nil
-	}
+	// If not found in cache, return error
+	// This forces users to use valid Kind names from the API server
+	return "", fmt.Errorf("kind %q not found in API server discovery cache", kind)
 }
 
 // makeGroupKindKey creates a cache key from group and kind.
