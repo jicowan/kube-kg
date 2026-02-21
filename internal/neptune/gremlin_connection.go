@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
 )
@@ -23,6 +24,7 @@ type GremlinConnection struct {
 	region        string
 	enableIAMAuth bool
 	httpClient    *http.Client
+	awsConfig     *aws.Config
 	closed        bool
 	mutex         sync.RWMutex
 }
@@ -50,7 +52,7 @@ type GremlinResponse struct {
 
 // NewGremlinConnection creates a new real Gremlin connection to Neptune.
 func NewGremlinConnection(endpoint string, port int, region string, enableIAMAuth bool) (*GremlinConnection, error) {
-	return &GremlinConnection{
+	conn := &GremlinConnection{
 		endpoint:      endpoint,
 		port:          port,
 		region:        region,
@@ -64,7 +66,21 @@ func NewGremlinConnection(endpoint string, port int, region string, enableIAMAut
 			},
 		},
 		closed: false,
-	}, nil
+	}
+
+	// Load AWS config once during connection creation if IAM auth is enabled
+	if enableIAMAuth {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region))
+		if err != nil {
+			return nil, fmt.Errorf("failed to load AWS config: %w", err)
+		}
+		conn.awsConfig = &cfg
+	}
+
+	return conn, nil
 }
 
 // Execute executes a Gremlin query via Neptune's HTTP API.
@@ -135,14 +151,12 @@ func (c *GremlinConnection) Execute(ctx context.Context, query string) (interfac
 
 // signRequest signs an HTTP request using AWS SigV4.
 func (c *GremlinConnection) signRequest(ctx context.Context, req *http.Request, body []byte) error {
-	// Load AWS config
-	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(c.region))
-	if err != nil {
-		return fmt.Errorf("failed to load AWS config: %w", err)
+	if c.awsConfig == nil {
+		return fmt.Errorf("AWS config not initialized")
 	}
 
-	// Get credentials
-	creds, err := cfg.Credentials.Retrieve(ctx)
+	// Get credentials from cached config
+	creds, err := c.awsConfig.Credentials.Retrieve(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve credentials: %w", err)
 	}
