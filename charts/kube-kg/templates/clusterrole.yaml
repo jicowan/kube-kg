@@ -64,14 +64,26 @@ rules:
     resources:
       - customresourcedefinitions
     verbs: ["get", "list", "watch"]
-  
+
+  # Karpenter resources
+  - apiGroups: ["karpenter.sh"]
+    resources:
+      - nodeclaims
+      - nodepools
+    verbs: ["get", "list", "watch"]
+
+  - apiGroups: ["karpenter.k8s.aws"]
+    resources:
+      - ec2nodeclasses
+    verbs: ["get", "list", "watch"]
+
   # Discovery API for resource types
   - apiGroups: [""]
     resources:
       - "*"
     verbs: ["get"]
     resourceNames: []
-  
+
   # OpenAPI endpoints for schema fetching
   - nonResourceURLs:
       - "/openapi/v2"
